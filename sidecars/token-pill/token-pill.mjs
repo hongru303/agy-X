@@ -41,7 +41,7 @@ if (typeof globalThis.WebSocket !== 'function') {
   const agyNode = findAgyNodeBinary();
   if (!agyNode || process.env.__MY_TOKEN_PILL_REEXEC === '1') {
     console.error(
-      `[my-token-pill] Node ${process.version} does not expose global WebSocket. Please run with Node 22+ or Antigravity's built-in agy-node.`
+      `[agy-X] Node ${process.version} does not expose global WebSocket. Please run with Node 22+ or Antigravity's built-in agy-node.`
     );
     process.exit(1);
   }
@@ -521,7 +521,7 @@ async function scanAndAttach() {
   try {
     port = readActiveCdpPort();
   } catch (err) {
-    console.error(`[my-token-pill] ${err.message}`);
+    console.error(`[agy-X] ${err.message}`);
     return;
   }
 
@@ -530,7 +530,7 @@ async function scanAndAttach() {
     const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) });
     targets = await res.json();
   } catch (err) {
-    console.error(`[my-token-pill] Failed to list CDP targets on port ${port}: ${err.message}`);
+    console.error(`[agy-X] Failed to list CDP targets on port ${port}: ${err.message}`);
     return;
   }
 
@@ -544,15 +544,15 @@ async function scanAndAttach() {
       await client.connect();
       await client.attachAndInject();
       clients.set(t.id, client);
-      console.log(`[my-token-pill] Attached: ${t.title}`);
+      console.log(`[agy-X] Attached: ${t.title}`);
     } catch (err) {
-      console.error(`[my-token-pill] Attach failed (${t.title}): ${err.message}`);
+      console.error(`[agy-X] Attach failed (${t.title}): ${err.message}`);
     }
   }
 }
 
 async function shutdown() {
-  console.log('[my-token-pill] Cleaning up injected UI and exiting...');
+  console.log('[agy-X] Cleaning up injected UI and exiting...');
   await Promise.all([...clients.values()].map((c) => c.cleanupAndClose()));
   process.exit(0);
 }
@@ -560,6 +560,6 @@ async function shutdown() {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
-console.log('[my-token-pill] Starting local daemon...');
+console.log('[agy-X] Starting local daemon...');
 await scanAndAttach();
 setInterval(() => void scanAndAttach(), POLL_TARGETS_MS);
