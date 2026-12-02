@@ -1,0 +1,18 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "agy-x",
+  "displayName": "agy-X",
+  "version": "0.2.0",
+  "description": "Zero-dependency Antigravity plugin that adds a bottom-bar pill with hover/pinned token analytics, multi-model & last-turn breakdown, maxContextTokens capacity management, and one-click /compact compaction.",
+  "author": {
+    "name": "hongru303",
+    "url": "https://github.com/hongru303"
+  },
+  "homepage": "https://github.com/hongru303/agy-X",
+  "repository": "https://github.com/hongru303/agy-X",
+  "license": "MIT",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Summarize token consumption and cache hit rate for this conversation"
+  ]
+}

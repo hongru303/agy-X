@@ -1,0 +1,11 @@
+.DS_Store
+*.log
+*.pid
+.env
+.env.*
+node_modules/
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
