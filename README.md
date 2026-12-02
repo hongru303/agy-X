@@ -1,269 +1,162 @@
 # agy-X
 
-一款**零外部依赖、非侵入式**的 Antigravity 会话 Token 透视插件 / Sidecar。  
-无需解包或篡改 Antigravity 客户端 ASAR 文件，即可在对话输入框底栏挂载一个实时胶囊按钮（`会话 X.XX · 上轮 X.XX`），让你随时看清**当前会话究竟消耗了多少 Token、上一轮花了多少、用了哪些模型、上下文由什么构成、还剩多少空间、是否需要重开或压缩**。
+**一款让你在 Antigravity 里一眼看清「当前会话花了多少 Token、还剩多少空间、要不要压缩或重开」的轻量小插件。**
+
+不需要懂代码，也不用修改任何软件安装包，运行后会在聊天输入框底部多出一个小巧的胶囊按钮。把鼠标放上去就能立刻看到明细，还能一键打包压缩上下文。
 
 ---
 
-## 目录
+## 它能帮你做什么？
 
-- [核心功能与界面说明](#核心功能与界面说明)
-- [实现原理与技术架构](#实现原理与技术架构)
-- [数据指标与计算口径说明](#数据指标与计算口径说明)
-- [环境要求](#环境要求)
-- [快速开始（本地试跑）](#快速开始本地试跑)
-- [作为 Antigravity 插件安装](#作为-antigravity-插件安装)
-- [项目目录结构](#项目目录结构)
-- [自定义与二次开发配置](#自定义与二次开发配置)
-- [常见问题排查（FAQ）](#常见问题排查faq)
-- [License](#license)
+- **随时看花费**：在输入框底栏直接显示 `会话总消耗 · 上一轮消耗`，不用猜这一轮到底烧了多少。
+- **看清上下文还剩多少**：用进度条告诉你对话还能聊多久（已用多少%、距上限还剩多少%）。
+- **智能提醒要不要重开**：自动用 **绿 / 黄 / 红** 三种颜色告诉你现在该继续聊、该压缩，还是该重开一个新对话。
+- **一键压缩上下文**：点一下面板里的 **`⚡ 压缩上下文 (/compact)`** 按钮，自动帮当前对话触发打包压缩，省去手动输入。
+- **支持多模型对比**：同一场对话如果中途切换过不同模型，会自动分开统计各自用了多少次、多少 Token。
+- **即开即用、零残留**：无需装任何第三方依赖包，随开随用；按 `Ctrl + C` 关闭后页面自动恢复原样，干净不留痕迹。
 
 ---
 
-## 核心功能与界面说明
+## 设计原理总览
 
-### 1. 输入框底栏实时胶囊按钮
-- 自动挂载到 Antigravity 对话输入框底部工具栏（`.agy-composer-footer` / `[data-testid="input-box-bottom-toolbar"]`），并优先插入在 `#ag-prism-pulse-bar` 等已有状态栏左侧，不遮挡原生发送/模型切换控件。
-- 按钮实时显示：`会话 <累计总消耗> · 上轮 <上一轮消耗>`（例如 `会话 16.59M · 上轮 1.01M`）。
-- 切换不同对话标签页时自动识别当前 `cascadeId` 并刷新显示；自动监听宿主的 `data-ag-cs-theme` / CSS 类名切换 **Dark / Light** 两套玻璃拟态配色。
+`agy-X` 通过无侵入式的本地伴生服务与页面原生悬浮胶囊联动，在不改动 Antigravity 本体文件的前提下完成数据采集与交互控制：
 
-### 2. 悬浮预览 + 点击固定双态交互
-- **鼠标悬停**：立即弹出「会话 Token 透视」面板，移出胶囊和面板区域后延迟 `240ms` 自动收起（胶囊与面板之间内置透明悬浮桥 `.card::after`，移动鼠标不会误关）。
-- **点击胶囊**：将面板**固定（Pinned）**在屏幕上，方便仔细查看数字、切换展开说明或选中复制底部会话 ID；再次点击胶囊或点击页面空白处即可关闭。
-- **手动刷新**：右上角提供「刷新」按钮，可绕过前端 `2.5s` 短缓存立即重新拉取最新数据。
-
-### 3. 多模型统计条（Multi-Model Breakdown）
-- 标题栏徽标会标明当前主模型及本会话共调用过的模型数（如 `当前: Gemini 4 Hydrogen (High) · 共 2 个模型`）。
-- 当同一个会话中途切换过模型时，上方自动展开模型标签条，逐一列出**每个模型的名称、请求次数与各自累计消耗 Token**，并用蓝点高亮当前正在使用的模型。
-
-### 4. 累计总消耗 vs 上一轮消耗（双栏对照）
-面板中部并排展示两个核心卡片：
-
-| 指标项 | 左栏：累计总消耗 | 右栏：上一轮消耗 |
-| :--- | :--- | :--- |
-| **聚合范围** | 当前主会话从创建至今的所有大模型调用 | 通过 `executionId` 聚合的**最近一轮**完整交互（包含该轮内多次工具调用） |
-| **大数字** | 主会话全量历史吞吐（含每轮重复缓存读取） | 最近 1 轮对话总吞吐 |
-| **请求次数** | 全会话累计调用次数 | 最近 1 轮内触发的模型请求次数 |
-| **新增输入** | 累计 `inputTokens`（未命中缓存的新增量） | 本轮累计 `inputTokens` |
-| **输出总计** | 累计 `outputTokens` | 本轮累计 `outputTokens` |
-| **思考 / 正文** | 拆解 `thinkingOutputTokens` / `responseOutputTokens` | 拆解本轮 `thinkingOutputTokens` / `responseOutputTokens` |
-| **缓存读取** | 累计 `cacheReadTokens` | 本轮累计 `cacheReadTokens` |
-| **命中率 / 延迟** | 累计缓存命中率 | 本轮缓存命中率 + 最近一次首字延迟（`TTFT`） |
-
-### 5. 上下文构成 & 容量管理
-- **容量比例条**：以当前模型的 `maxContextTokens`（如 `512,000`）作为 100% 满条基准，直观展示：`当前已用 / 最大上限 · 已用 X% · 距上限还剩 Y% (Z tok)`。
-- **4 维度精准拆解**：
-  1. **对话与工具历史**（蓝色）：`TOKEN_TYPE_CHAT_MESSAGES`
-  2. **系统指令 & Rules**（紫色）：`TOKEN_TYPE_SYSTEM_PROMPT + TOKEN_TYPE_RULES`
-  3. **Skills & Plugins**（青色）：`TOKEN_TYPE_SKILLS + TOKEN_TYPE_PLUGINS`
-  4. **工具(N) & 子代理**（橙色）：`TOKEN_TYPE_TOOLS + TOKEN_TYPE_SUBAGENTS + TOKEN_TYPE_MCP_TOOLS`
-- **双模式数据源**：优先采用 LanguageServer 返回的官方 `chatStartMetadata.contextWindowMetadata.tokenBreakdown.groups`（底部标注 `官方精准拆解`）；如遇旧记录缺少该字段，则自动回退读取 `promptSections` 与 `tools` JSON 长度按约 `3.8 chars/token` 估算，并按真实上下文上限等比归一化（底部标注 `字符估算拆解`）。
-
-### 6. 上下文健康建议 & 一键 `/compact` 压缩
-- **智能健康建议按钮**（点击按钮可展开/收起详细判断说明）：
-  - **绿色**（已用 `< 55%`）：`无需重开 · 上下文充裕` — 缓存复用率高，继续当前会话性价比最佳。
-  - **黄色**（已用 `55% ~ 78%`）：`可继续 · 建议压缩释放空间` — 暂无需新建会话，建议打包压缩早期历史以腾出余量。
-  - **红色**（已用 `>= 78%`）：`建议重开新会话` — 剩余空间较紧张，继续对话容易触发自动截断或注意力下降，建议先压缩或新开会话。
-- **一键压缩按钮（`⚡ 压缩上下文 (/compact)`）**：
-  - 点击前自动执行两项安全校验：若检测到模型正在输出（取消/停止按钮存在）或输入框有其他草稿文本，会中止触发并给出提示，避免打断生成或覆盖草稿。
-  - 校验通过后自动聚焦主输入框、填入 `/compact`、匹配选择斜杠菜单项并触发发送，发送成功后 `900ms` 自动关闭悬浮卡片。
-
-### 7. 完整会话 ID 与复制支持
-- 面板底部以等宽字体完整展示当前会话的 UUID（`cascadeId`），已开启 `user-select: text`，支持直接拖选复制用于日志排查或接口调试。
-
----
-
-## 实现原理与技术架构
-
-`agy-X` 完全在 Antigravity 进程外部通过标准协议挂载 UI 并采集本地指标，**不改动任何客户端源码或 ASAR 资源**：
-
-```text
-┌───────────────────────────────────────────────────────────────────────────┐
-│ Antigravity 桌面客户端（Renderer 页面进程）                                 │
-│                                                                           │
-│  [DOM: .agy-composer-footer / input-box-bottom-toolbar]                   │
-│     └── <div id="my-token-pill-host">                                     │
-│           └── Shadow DOM (open)                                           │
-│                 ├── 胶囊按钮 (.btn) + 透视悬浮卡片 (.card)                  │
-│                 ├── MutationObserver 自动保活（切换会话/重绘时重新挂载）    │
-│                 └── 调用 window.__myTokenPillQuery({ id, cascadeId })     │
-└──────────────────────────────┬────────────────────────────────────────────┘
-                               │  CDP Runtime.addBinding / Runtime.evaluate
-                               ▼
-┌───────────────────────────────────────────────────────────────────────────┐
-│ 本地守护进程: sidecars/token-pill/token-pill.mjs                           │
-│                                                                           │
-│  1. 读取 DevToolsActivePort 获取活跃 CDP 调试端口                          │
-│  2. GET http://127.0.0.1:<port>/json/list 筛选工作区 page target           │
-│  3. 建立 WebSocket 连接并注入 injected-ui.js（含新文档自动注入）            │
-│  4. 收到查询绑定调用后，分页请求本地 LanguageServerService：               │
-│     POST http://$ANTIGRAVITY_LS_ADDRESS/                                  │
-│       exa.language_server_pb.LanguageServerService/                       │
-│       GetCascadeTrajectoryGeneratorMetadata                               │
-│     Headers: x-codeium-csrf-token: $ANTIGRAVITY_CSRF_TOKEN                │
-│  5. 聚合累计/上一轮/多模型/上下文构成，回传给前端 Shadow DOM 渲染            │
-└───────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    U(["你（聊天输入框底栏）"]) -->|鼠标悬停 / 点击| UI["agy-X 悬浮胶囊面板"]
+    UI -->|请求当前会话分析| Core["agy-X 本地分析引擎"]
+    Core -->|实时采集与聚合| Engine[("Antigravity 本地运行时")]
+    Engine -->|回传精准统计| Core
+    Core -->|渲染双栏卡片 + 容量拆解| UI
+    UI -->|点击一键压缩| Action["自动安全触发 /compact"]
+    Action -.->|释放上下文空间| U
 ```
 
-### 关键工程细节
-
-1. **为什么选择 Shadow DOM + 原生 DOM API？**  
-   - Antigravity 内置全局 CSS 规则较强，Shadow DOM 可确保胶囊与弹窗的圆角、毛玻璃、字体和颜色变量不会被宿主样式污染。
-   - Electron / Antigravity 渲染进程开启了严格的 Trusted Types 安全策略，直接写 `innerHTML` 可能触发 `TrustedHTML` 报错，因此全量 UI 均使用 `document.createElement` 与 `textContent` 构建。
-2. **多窗口筛选与过滤**：  
-   `isEligiblePageTarget()` 会主动跳过 `devtools://`、`data:`、`about:`、`chrome-extension:`、Launchpad 启动页等无关 target，仅向真正的工作区编辑器窗口注入。
-3. **无残留退出清理**：  
-   进程收到 `SIGINT`（`Ctrl+C`）或 `SIGTERM` 时，会向所有已连接的页面执行 `window.__myTokenPillCleanup()`，清除定时器、断开 `MutationObserver`、移除事件监听并卸载 DOM 宿主节点后再关闭 WebSocket。
-
 ---
 
-## 数据指标与计算口径说明
+## 3 步快速上手（零基础教程）
 
-### 1. 为什么「累计总消耗」常高达几百万甚至上千万 Token？
-大语言模型每次请求都是无状态的，每一轮工具调用（读文件、执行命令、查看输出）都会把历史对话重新送给模型，其中绝大多数命中的是 Prompt Cache（缓存读取）：
-- **当前上下文占用** = 最近 1 次有效请求的 `inputTokens + cacheReadTokens + cacheWriteTokens`  
-  代表**此时此刻**塞进模型上下文窗口里的实际长度（直接受限于 `maxContextTokens`，如 `512k`）。
-- **累计总消耗** = 会话启动以来每一次请求的 `(inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens)` 之和  
-  代表这个会话从头到尾产生的**累计吞吐总量**。
+### 第一步：下载项目到本地
 
-### 2. 缓存命中率怎么算？
-$$\text{cacheHitRate} = \frac{\text{cacheReadTokens}}{\text{inputTokens} + \text{cacheReadTokens} + \text{cacheWriteTokens}}$$
-
-### 3. 主会话 vs 子代理（Subagent）边界
-本插件通过页面 DOM 中的 `[data-cascade-id]`（或 URL `/c/<id>`）提取当前主会话的 `cascadeId` 进行查询。  
-如果你在会话过程中派发了独立子代理，子代理拥有自己独立的 `cascadeId`，因此子代理自身多轮检索消耗的 Token 不会混入主会话面板中。
-
----
-
-## 环境要求
-
-1. **Antigravity 已启用本地 CDP 端口**  
-   启动 Antigravity 时需携带 `--remote-debugging-port=0`，使客户端在用户目录写入 `DevToolsActivePort` 文件（若你已安装 Obsidian Prism 等启用了 CDP 的插件通常已自动开启）：
-   - **macOS**：`~/Library/Application Support/Antigravity/DevToolsActivePort`
-   - **Windows**：`%LOCALAPPDATA%\Antigravity\DevToolsActivePort`
-   - **Linux**：`${XDG_CONFIG_HOME:-~/.config}/Antigravity/DevToolsActivePort`
-2. **LanguageServer 本地环境变量**  
-   运行进程需能读取以下两个环境变量：
-   - `ANTIGRAVITY_LS_ADDRESS`
-   - `ANTIGRAVITY_CSRF_TOKEN`  
-   > 在 **Antigravity 集成终端**中启动，或作为 **Antigravity 插件 Sidecar** 托管启动时，这两个环境变量通常已由 Antigravity 自动注入。
-3. **Node.js 运行时（零 `npm install`）**  
-   - 推荐使用 **Node.js 22+** 或 Antigravity 自带 **`agy-node`**（内置全局 `WebSocket` 与 `fetch`）。
-   - 若系统默认 `node` 版本较低（如 Node 18/20，未暴露全局 `WebSocket`），`token-pill.mjs` 启动时会自动查找本地 Antigravity 安装目录中的 `agy-node` 并接管信号重新拉起自身；也支持通过环境变量 `AGY_NODE_BIN` 手动指定可执行文件路径。
-
----
-
-## 快速开始（本地试跑）
-
-无需修改 Antigravity 配置文件，也不需要安装任何依赖，克隆后即可直接试跑：
+打开终端，把项目下载到电脑里：
 
 ```bash
-# 1. 克隆仓库
 git clone https://github.com/hongru303/agy-X.git
 cd agy-X
-
-# 2. 在 Antigravity 内置终端中启动（macOS / Linux 一键脚本）
-./scripts/start.sh
 ```
 
-或者直接通过 `node` / `agy-node` 启动（Windows / macOS / Linux 通用）：
+### 第二步：在 Antigravity 里启动它
 
-```bash
-node sidecars/token-pill/token-pill.mjs
-```
+> **重要提示**：请尽量在 **Antigravity 软件自带的集成终端** 里执行下面的命令（这样插件会自动拿到当前软件的连接权限，不需要任何额外配置）。
 
-启动成功会输出类似日志：
+#### 方法 A：直接试跑（推荐新手先试一下）
+
+- **macOS / Linux 用户**：
+  ```bash
+  bash scripts/start.sh
+  ```
+- **Windows / 通用命令**：
+  ```bash
+  node sidecars/token-pill/token-pill.mjs
+  ```
+
+当终端里出现下面这两行提示时，就说明已经挂载成功了：
 
 ```text
-[my-token-pill] Starting local daemon...
-[my-token-pill] Attached: your-workspace - Antigravity
+[agy-X] Starting local daemon...
+[agy-X] Attached: 你的工作区名称 - Antigravity
 ```
 
-此时切换回任意对话窗口，输入框底部即可看到胶囊按钮。按 **`Ctrl + C`** 停止脚本，页面上注入的按钮和监听器会自动清理干净。
+此时回到 Antigravity 聊天界面，看输入框右下角（模型切换条旁），就能看到一个 **`会话 xx · 上轮 xx`** 的小胶囊按钮啦！
 
----
+> **如何退出？** 回到刚才的终端窗口按 `Ctrl + C`，界面上的胶囊会自动消失，完全不影响正常使用。
 
-## 作为 Antigravity 插件安装
+#### 方法 B：安装为 Antigravity 常驻插件（免每次手动开终端）
 
-### 1. 使用 `agy` CLI 校验格式
-
-```bash
-# 校验本地克隆目录
-agy plugin validate --strict .
-
-# 或直接远程校验 GitHub 仓库
-agy plugin validate --strict https://github.com/hongru303/agy-X
-```
-
-期望输出：`skills 0 · agents 0 · rules 0 · hooks 0 · mcpServers 0 · sidecars 1` 且 `✔ Validation passed`。
-
-### 2. 安装到本地插件目录
+如果你希望每次打开 Antigravity 自动生效，可以用 `agy` 命令行一键安装：
 
 ```bash
-# 方式 A：通过 CLI 从 GitHub 安装
 agy plugin install https://github.com/hongru303/agy-X
 ```
 
-```bash
-# 方式 B：手动复制到 Antigravity 个人插件目录
-mkdir -p ~/.gemini/config/plugins
-cp -R . ~/.gemini/config/plugins/agy-x
-```
+---
+
+## 界面保姆级导览（每个地方怎么看）
+
+### 1. 底部胶囊按钮
+- **默认展示**：显示 `会话 16.59M · 上轮 1.01M`（前面的数字是整个会话累计吞吐，后面是刚才那一轮问答的花费）。
+- **怎么打开面板**：
+  - **鼠标放上去**：立刻弹出透视卡片预览，鼠标移开自动收起。
+  - **点一下胶囊**：把卡片**固定住**，方便慢慢看或者复制底部的会话 ID；点卡片外空白处即可关闭。
+- **自动换肤**：会自动跟随你的 Antigravity 是深色模式还是浅色模式切换颜色。
+
+### 2. 顶部模型栏
+- 会写明当前使用的是哪个模型；如果这次对话你换过不止一个模型，下面还会多出一排小标签，告诉你**每个模型各聊了几次、各花了多少 Token**。
+
+### 3. 中间两张对比卡片
+- **左边「累计总消耗」**：从这个对话开始到现在，所有问答加起来一共吞吐了多少（包含每一轮重复读取历史记录的缓存）。
+- **右边「上一轮消耗」**：只看**刚刚结束的那一轮**你和 AI 的完整交互（就算 AI 在这一轮里连续查了好几次文件、跑了好几次命令，也会帮你合算成这一轮的总开销）。
+- 卡片里的几行字是什么意思？
+  - **新增输入**：这一轮新放进去、没有命中缓存的文字/代码量。
+  - **输出总计**：AI 回复一共吐出了多少内容，下面还贴心地拆成了 **思考（Thinking） / 正文（Response）** 两部分。
+  - **缓存读取**：历史对话里命中缓存直接复用的部分（命中率越高越省资源、响应越快）。
+  - **本轮命中 / TTFT**：这一轮的缓存命中率，以及 AI 吐出第一个字等了几秒（首字延迟）。
+
+### 4. 下方「上下文构成 & 容量管理」
+这里相当于 AI 当前的**内存条**，会告诉你上限是多少（比如 `512k`）、现在用了多少、还剩多少空间：
+
+- **蓝色（对话与工具历史）**：你和 AI 聊过的话、它查过的文件内容（通常占最大头）。
+- **紫色（系统指令 & Rules）**：系统自带设定和你配置的工作规则。
+- **青色（Skills & Plugins）**：已挂载的技能和插件说明。
+- **橙色（工具 & 子代理）**：提供给 AI 使用的各类工具描述。
+
+### 5. 最下面两个实用按钮
+- **左侧状态提示按钮（点一下可看详细建议）**：
+  - 🟢 **绿色（已用不到 55%）**：空间还很充裕，继续聊最划算，不用开新对话。
+  - 🟡 **黄色（已用 55% ~ 78%）**：空间用了一半多了，可以继续聊，建议点一下右边按钮压缩释放空间。
+  - 🔴 **红色（已用超过 78%）**：快塞满了，继续聊容易变笨或触发截断，建议马上压缩或新开一个会话。
+- **右侧 `⚡ 压缩上下文 (/compact)` 按钮**：
+  - 点一下它，会自动在输入框帮你发送 `/compact` 指令，把前面冗长的历史记录打包浓缩，腾出新空间！
+  - *安全防呆*：如果 AI 正在打字回复中，或者你输入框里已经写了草稿没发出去，点这个按钮会自动拦住并提示你，绝不会误删你的字。
+
+### 6. 最底部「会话 ID」
+- 完整展示当前这一串很长的对话编号（可以直接用鼠标选中复制），以及旁边显示当前的拆解方式（`官方精准拆解` 或 `字符估算拆解`）。
 
 ---
 
-## 项目目录结构
+## 小白常见问题（Q&A）
+
+**Q1：为什么「累计总消耗」动辄几百万甚至上千万，是我超额了吗？**  
+别慌！这很正常。AI 每次回答都要把之前的聊天记录重新看一遍，但其中 80% 以上都会走**缓存读取（Cache Read）**。真正决定“对话快不快满”的是下方进度条里的**当前上下文占用**（比如 `336k / 512k`），而不是左上角的累计吞吐量。
+
+**Q2：为什么我打开界面后卡片提示「当前位于首页，请进入任意对话后再查看」？**  
+因为你现在停留在空白首页，还没有点开具体某一条对话。随便进一个历史对话，或者发送第一句话，数据就会立刻出来。
+
+**Q3：运行命令后提示 `DevToolsActivePort not found` 怎么办？**  
+这说明你的 Antigravity 启动时没有开启本地调试通道。确保启动 Antigravity 时加上了 `--remote-debugging-port=0` 参数再重新打开即可（如果你之前装过 Obsidian Prism 等同类插件，通常已经自动开启好了）。
+
+**Q4：提示 `Missing ANTIGRAVITY_LS_ADDRESS or ANTIGRAVITY_CSRF_TOKEN` 怎么办？**  
+请不要在电脑系统自带的外部黑色终端（Terminal）里直接运行，而是要在 **Antigravity 软件窗口底部打开的集成终端** 里运行启动命令。
+
+**Q5：在对话里派了子代理（Subagent），这里的统计包含子代理吗？**  
+统计卡片对应的是你当前看到的**主对话**消耗。子代理是在独立会话里干活的，不会混到主对话的数字里。
+
+---
+
+## 项目目录一览
 
 ```text
 agy-X/
-├── plugin.json                     # Antigravity 插件清单（name / version / repository / logo 等）
-├── assets/
-│   └── logo.svg                    # 插件图标（轻量 SVG 矢量图）
-├── scripts/
-│   └── start.sh                    # macOS / Linux 一键启动脚本（自动优先选用 agy-node）
-├── sidecars/
-│   └── token-pill/
-│       ├── sidecar.json            # Sidecar 守护进程声明（command: node）
-│       ├── token-pill.mjs          # CDP 目标扫描、WebSocket 桥接、LanguageServer RPC 聚合与兼容自举
-│       └── injected-ui.js          # 注入页面的 Shadow DOM 胶囊按钮、悬浮/固定卡片与 /compact 触发器
-├── .gitignore
-├── LICENSE                         # MIT License
-└── README.md
+├── plugin.json                     # Antigravity 插件信息描述
+├── assets/logo.svg                 # 插件图标
+├── scripts/start.sh                # 一键启动脚本（macOS / Linux）
+├── sidecars/token-pill/            # 插件核心运行模块
+├── LICENSE                         # MIT 开源协议
+└── README.md                       # 你正在看的说明文档
 ```
-
----
-
-## 自定义与二次开发配置
-
-所有核心行为均为纯 JS 常量配置，修改后重启脚本即可生效：
-
-| 配置项 | 所在文件 | 默认值 | 说明 |
-| :--- | :--- | :--- | :--- |
-| 窗口扫描间隔 | `sidecars/token-pill/token-pill.mjs` | `POLL_TARGETS_MS = 4000` | 每隔多少毫秒扫描新打开的 Antigravity 窗口 |
-| 上下文大小兜底值 | `sidecars/token-pill/token-pill.mjs` | `512000` | 当元数据未返回 `maxContextTokens` 时的回退上限 |
-| 字符估算换算比 | `sidecars/token-pill/token-pill.mjs` | `3.8` | 缺少官方拆解时 `promptSections` 的字符转 Token 系数 |
-| 前端短缓存时间 | `sidecars/token-pill/injected-ui.js` | `CACHE_TTL_MS = 2500` | 鼠标频繁移入移出时的请求节流时间 |
-| 悬浮收起延迟 | `sidecars/token-pill/injected-ui.js` | `240` (ms) | 鼠标移出胶囊及卡片后的自动收起缓冲时间 |
-| 健康建议阈值 | `sidecars/token-pill/injected-ui.js` | `55` / `78` (%) | `evaluateContextHealth()` 中黄色压缩提示与红色重开提示百分比 |
-| 主题配色变量 | `sidecars/token-pill/injected-ui.js` | `--tp-*` CSS Variables | `:host`（深色）与 `:host([data-light="1"])`（浅色）两套变量 |
-
----
-
-## 常见问题排查（FAQ）
-
-1. **提示 `DevToolsActivePort not found`**  
-   说明 Antigravity 启动时未携带 `--remote-debugging-port=0`。请为 Antigravity 补充该启动参数后重启客户端。
-2. **提示 `Missing ANTIGRAVITY_LS_ADDRESS or ANTIGRAVITY_CSRF_TOKEN`**  
-   如果在系统独立的 Terminal / iTerm2 中直接启动，默认不会携带 Antigravity 进程的本地 RPC 环境变量。请在 **Antigravity 集成终端**中启动，或通过插件 Sidecar 模式运行。
-3. **提示 `Node v18.x does not expose global WebSocket`**  
-   脚本未在默认路径探测到 Antigravity 的 `agy-node`。请升级系统 Node 至 22+，或通过环境变量指定：`AGY_NODE_BIN="/path/to/agy-node" node sidecars/token-pill/token-pill.mjs`。
-4. **卡片提示「当前位于首页，请进入任意对话后再查看」**  
-   首页尚未打开具体会话，DOM 中没有 `data-cascade-id`。点击进入任意对话或发出第一条消息后即可读取。
-5. **点击「`⚡ 压缩上下文 (/compact)`」时提示回复未结束或存在草稿**  
-   这是内置保护机制：在模型流式输出尚未完成，或输入框已有未发送草稿时，脚本会拒绝强行插入指令以防丢失用户输入。等待回答完成且清空输入框后再点击即可。
 
 ---
 
 ## License
 
-本项目基于 [MIT License](./LICENSE) 开源。
+基于 [MIT License](./LICENSE) 开源，欢迎自用或按需二次调整。
