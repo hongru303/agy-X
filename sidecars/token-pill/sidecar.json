@@ -1,0 +1,9 @@
+{
+  "command": "node",
+  "args": [
+    "token-pill.mjs"
+  ],
+  "restart_policy": "always",
+  "display_name": "agy-X Token Pill Daemon",
+  "description": "Injects a bottom-bar token usage pill into Antigravity via CDP and queries local LanguageServerService."
+}
