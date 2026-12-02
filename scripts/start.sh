@@ -34,7 +34,7 @@ resolve_node() {
 
 NODE_BIN="$(resolve_node || true)"
 if [[ -z "$NODE_BIN" ]]; then
-  echo "[my-token-pill] Error: Neither Antigravity agy-node nor node was found." >&2
+  echo "[agy-X] Error: Neither Antigravity agy-node nor node was found." >&2
   exit 1
 fi
 
