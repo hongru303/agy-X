@@ -41,20 +41,69 @@
     return /\b(?:theme-light|light-theme|light)\b/i.test(cls);
   }
 
+  function isElementVisible(el) {
+    if (!el || !el.isConnected) return false;
+    if (el.closest('[hidden]')) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
   function findCascadeId(anchor) {
-    const elWithId = anchor?.closest?.('[data-cascade-id]') || document.querySelector('[data-cascade-id]');
-    const attrId = elWithId?.getAttribute?.('data-cascade-id');
-    if (attrId && /^[0-9a-f-]{8,}$/i.test(attrId.trim())) return attrId.trim();
+    const ownEl = anchor?.closest?.('[data-cascade-id]');
+    const ownId = ownEl?.getAttribute?.('data-cascade-id')?.trim();
+    if (ownId && /^[0-9a-f-]{8,}$/i.test(ownId)) return ownId;
+
     const m = String(window.location?.pathname || '').match(/\/c\/([0-9a-f-]{8,})/i);
-    return m ? m[1] : '';
+    if (m) return m[1];
+
+    const convScope = anchor?.closest?.('[data-testid="conversation-view"], main, [role="main"]');
+    if (convScope) {
+      for (const el of convScope.querySelectorAll('[data-cascade-id]')) {
+        if (el.closest('nav, aside, [data-testid*="sidebar"]')) continue;
+        if (!isElementVisible(el)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.height < 120) continue;
+        const id = el.getAttribute('data-cascade-id')?.trim();
+        if (id && /^[0-9a-f-]{8,}$/i.test(id)) return id;
+      }
+    }
+    return '';
+  }
+
+  function findConversationTitle(cid) {
+    if (cid) {
+      for (const el of document.querySelectorAll('[data-cascade-id]')) {
+        if (el.getAttribute('data-cascade-id')?.trim() !== cid) continue;
+        if (el.closest('main, [role="main"]')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.height <= 0 || r.height >= 120) continue;
+        const txt = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt) return txt;
+      }
+    }
+    const docTitle = String(document.title || '').trim();
+    const parts = docTitle.split(/\s+-\s+/);
+    if (parts.length >= 2 && /antigravity/i.test(parts[parts.length - 1])) {
+      return parts.slice(0, -2).join(' - ') || parts[0];
+    }
+    return '';
   }
 
   function findMountTarget() {
-    const footers = document.querySelectorAll('.agy-composer-footer, [data-testid="input-box-bottom-toolbar"]');
-    for (const footer of footers) {
-      if (!footer || !footer.isConnected) continue;
-      if (footer.closest('[hidden]')) continue;
-      return footer;
+    // 1. Prefer the visible .agy-composer-footer inside the active composer input box
+    const primaryFooters = document.querySelectorAll(
+      '[data-testid="agent-input-box"] .agy-composer-footer, .agy-composer-footer'
+    );
+    for (const footer of primaryFooters) {
+      if (isElementVisible(footer)) return footer;
+    }
+
+    // 2. Fallback to bottom toolbar inside agent-input-box, then global toolbar
+    const fallbackToolbars = document.querySelectorAll(
+      '[data-testid="agent-input-box"] [data-testid="input-box-bottom-toolbar"], [data-testid="input-box-bottom-toolbar"]'
+    );
+    for (const tb of fallbackToolbars) {
+      if (isElementVisible(tb)) return tb;
     }
     return null;
   }
@@ -260,28 +309,47 @@
 
       .btn {
         display: inline-flex; align-items: center; gap: 5px;
-        height: 24px; padding: 0 9px; border-radius: 7px;
-        border: 1px solid var(--tp-border);
-        background: var(--tp-btn-bg);
+        height: 24px; padding: 0 10px; border-radius: 7px;
+        border: 1px solid rgba(45, 212, 191, 0.30);
+        background: linear-gradient(110deg, rgba(59, 130, 246, 0.18) 0%, rgba(20, 184, 166, 0.18) 52%, rgba(34, 197, 94, 0.20) 100%);
         color: var(--tp-text); font-size: 11px; font-weight: 500;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
         cursor: pointer; white-space: nowrap;
         transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
         font-variant-numeric: tabular-nums;
       }
       .btn:hover, .btn[data-open="1"] {
-        background: var(--tp-btn-hover);
-        border-color: var(--tp-border-accent);
+        background: linear-gradient(110deg, rgba(59, 130, 246, 0.28) 0%, rgba(20, 184, 166, 0.28) 52%, rgba(34, 197, 94, 0.30) 100%);
+        border-color: rgba(45, 212, 191, 0.48);
+        box-shadow: 0 2px 8px rgba(20, 184, 166, 0.22);
       }
-      .btn[data-pinned="1"] { box-shadow: 0 0 0 1px var(--tp-border-accent); }
+      .btn[data-pinned="1"] {
+        box-shadow: 0 0 0 1.5px rgba(45, 212, 191, 0.45), 0 2px 8px rgba(20, 184, 166, 0.22);
+      }
+      :host([data-light="1"]) .btn {
+        border-color: rgba(45, 212, 191, 0.34);
+        background: linear-gradient(110deg, #e0f2fe 0%, #d1fae5 100%);
+        color: #0f172a;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+      }
+      :host([data-light="1"]) .btn:hover,
+      :host([data-light="1"]) .btn[data-open="1"] {
+        background: linear-gradient(110deg, #bae6fd 0%, #a7f3d0 100%);
+        border-color: rgba(20, 184, 166, 0.50);
+        box-shadow: 0 2px 8px rgba(20, 184, 166, 0.16);
+      }
+      :host([data-light="1"]) .btn[data-pinned="1"] {
+        box-shadow: 0 0 0 1.5px rgba(20, 184, 166, 0.42), 0 2px 8px rgba(20, 184, 166, 0.16);
+      }
       .dot {
         width: 6px; height: 6px; border-radius: 999px;
-        background: linear-gradient(135deg, #3b82f6, #06b6d4);
-        box-shadow: 0 0 6px rgba(59, 130, 246, 0.6);
+        background: linear-gradient(135deg, #3b82f6, #10b981);
+        box-shadow: 0 0 5px rgba(20, 184, 166, 0.45);
         flex-shrink: 0;
       }
 
       .card {
-        position: absolute; right: -80px; bottom: calc(100% + 10px);
+        position: absolute; right: 0; bottom: calc(100% + 10px);
         width: min(580px, calc(100vw - 32px));
         padding: 14px 16px; border-radius: 14px;
         border: 1px solid var(--tp-border);
@@ -453,7 +521,10 @@
         font-size: 10px; color: var(--tp-muted);
         user-select: text;
       }
-      .foot-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+      .foot-id {
+        font-weight: 500; color: var(--tp-text);
+        max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
       .err { color: #ef4444; font-size: 11.5px; line-height: 1.5; padding: 6px 0; }
     `;
 
@@ -468,7 +539,7 @@
     const btn = el('button', 'btn');
     btn.type = 'button';
     const dot = el('span', 'dot');
-    const lblTxt = el('span', 'lbl-txt', '会话统计');
+    const lblTxt = el('span', 'lbl-txt', '会话 0 · 上轮 0');
     btn.append(dot, lblTxt);
 
     const card = el('div', 'card');
@@ -688,9 +759,47 @@
       syncButtonAttr();
       const cid = findCascadeId(host);
       if (!cid) {
+        lastFetchCid = '';
+        lastFetchAt = 0;
+        lblTxt.textContent = '会话 0 · 上轮 0';
         modelBadge.hidden = true;
-        renderError('当前位于首页，请进入任意对话后再查看 Token 统计。');
+        renderStats({
+          cascadeId: '',
+          totalSteps: 0,
+          calls: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          thinkingOutputTokens: 0,
+          responseOutputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          totalTokens: 0,
+          cacheHitRate: 0,
+          lastTurn: {
+            calls: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            thinkingOutputTokens: 0,
+            responseOutputTokens: 0,
+            cacheReadTokens: 0,
+            totalTokens: 0,
+            cacheHitRate: 0,
+          },
+          modelsUsed: [],
+          latestContextTokens: 0,
+          maxContextTokens: 512000,
+          usedRatio: 0,
+          remainingTokens: 512000,
+          remainingRatio: 1,
+          latestModel: '',
+          latestTtft: '',
+          contextBreakdown: { source: 'estimated', totalContextTokens: 0, maxContextTokens: 512000, items: [] },
+        });
         footEl.textContent = '';
+        footEl.append(
+          el('span', 'foot-id', '新会话 · 暂无对话记录'),
+          el('span', '', '发送首条消息后自动开始统计')
+        );
         return;
       }
       const now = Date.now();
@@ -711,15 +820,31 @@
         renderStats(d);
         footEl.textContent = '';
         const srcText = d.contextBreakdown?.source === 'exact' ? '官方精准拆解' : '字符估算拆解';
+        const convTitle = String(d.conversationTitle || findConversationTitle(cid) || d.cascadeId).trim();
+        const footTitleEl = el('span', 'foot-id', `会话: ${convTitle}`);
+        footTitleEl.title = `${convTitle}\nID: ${d.cascadeId}`;
         footEl.append(
-          el('span', 'foot-id', `会话 ID: ${d.cascadeId}`),
+          footTitleEl,
           el('span', '', `最大上下文: ${fmtNum(d.maxContextTokens)} (${srcText})`)
         );
       } catch (err) {
         renderError('查询失败：' + String(err?.message || err));
-        footEl.textContent = `会话 ID: ${cid}`;
+        const convTitle = findConversationTitle(cid) || cid;
+        footEl.textContent = `会话: ${convTitle}`;
       } finally {
         inFlight = false;
+      }
+    }
+
+    function positionCard() {
+      card.style.left = '';
+      card.style.right = '0';
+      const rect = card.getBoundingClientRect();
+      if (rect.left < 12) {
+        const shift = 12 - rect.left;
+        const hostRect = host.getBoundingClientRect();
+        const maxRightShift = Math.max(0, window.innerWidth - hostRect.right - 12);
+        card.style.right = `-${Math.min(shift, maxRightShift)}px`;
       }
     }
 
@@ -732,6 +857,7 @@
       cardOpen = true;
       card.hidden = false;
       syncButtonAttr();
+      positionCard();
       void loadAndRender(force);
     }
 
@@ -788,15 +914,30 @@
     };
   }
 
+  function findRightGroupAnchor(footer) {
+    const rightMarker = footer.querySelector(
+      '[data-testid="permissions-selector-trigger"], [data-testid="input-send-button"], [data-testid="send-button"], #ag-prism-pulse-bar, [data-ag-prism-pulse-bar], #ag-pulse-status-bar'
+    );
+    let node = rightMarker;
+    while (node && node.parentNode !== footer) {
+      node = node.parentNode;
+    }
+    return node && node.parentNode === footer ? node : null;
+  }
+
   function ensureMounted() {
     const footer = findMountTarget();
     if (!footer) return;
 
+    const rightAnchor = findRightGroupAnchor(footer);
     const existing = document.getElementById(HOST_ID);
     if (existing && existing.parentNode === footer) {
+      if (rightAnchor && existing.nextElementSibling !== rightAnchor) {
+        footer.insertBefore(existing, rightAnchor);
+      }
       currentHost?.syncTheme?.();
       const cid = findCascadeId(existing);
-      if (cid && cid !== lastFetchCid) {
+      if (cid !== lastFetchCid) {
         currentHost?.prefetch?.();
       }
       return;
@@ -807,9 +948,8 @@
     currentHost = ui;
     ui.syncTheme();
 
-    const pulseBar = footer.querySelector('#ag-prism-pulse-bar, [data-ag-prism-pulse-bar], #ag-pulse-status-bar');
-    if (pulseBar && pulseBar.parentNode === footer) {
-      footer.insertBefore(ui.host, pulseBar);
+    if (rightAnchor) {
+      footer.insertBefore(ui.host, rightAnchor);
     } else {
       footer.appendChild(ui.host);
     }

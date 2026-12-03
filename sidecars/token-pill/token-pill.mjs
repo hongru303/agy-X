@@ -278,12 +278,37 @@ function buildContextBreakdown(chatModel, latestContextTokens) {
   };
 }
 
+async function fetchConversationTitle(lsAddress, csrfToken, cascadeId) {
+  try {
+    const res = await fetch(
+      `http://${lsAddress}/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-codeium-csrf-token': csrfToken,
+        },
+        body: JSON.stringify({}),
+        signal: AbortSignal.timeout(2500),
+      }
+    );
+    if (!res.ok) return '';
+    const data = await res.json();
+    const summary = data?.trajectorySummaries?.[cascadeId]?.summary;
+    return typeof summary === 'string' ? summary.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 async function fetchConversationTokens(cascadeId) {
   const lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS;
   const csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN;
   if (!lsAddress || !csrfToken) {
     throw new Error('Missing ANTIGRAVITY_LS_ADDRESS or ANTIGRAVITY_CSRF_TOKEN environment variables.');
   }
+
+  const titlePromise = fetchConversationTitle(lsAddress, csrfToken, cascadeId);
 
   let offset = 0;
   let totalSteps = 0;
@@ -391,8 +416,11 @@ async function fetchConversationTokens(cascadeId) {
   const remainingTokens = Math.max(0, maxContextTokens - effectiveContextTokens);
   const remainingRatio = Math.max(0, 1 - usedRatio);
 
+  const conversationTitle = await titlePromise;
+
   return {
     cascadeId,
+    conversationTitle,
     totalSteps,
     ...totalBucket,
     lastTurn: {
