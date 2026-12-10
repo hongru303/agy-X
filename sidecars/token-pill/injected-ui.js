@@ -24,12 +24,48 @@
   let inFlight = false;
   let compactBusy = false;
 
+  const DEFAULT_FX_RATE = 6.6797;
+  let lastData = null;
+  let activeTurnIndex = -1;
+  let turnListOpen = false;
+  let currency = (() => {
+    try {
+      return localStorage.getItem('agy_x_currency') === 'USD' ? 'USD' : 'CNY';
+    } catch {
+      return 'CNY';
+    }
+  })();
+
   const fmtNum = (n) => Number(n || 0).toLocaleString('en-US');
   const fmtShort = (n) => {
     const v = Number(n || 0);
     if (v >= 1e6) return (v / 1e6).toFixed(2).replace(/\.00$/, '') + 'M';
     if (v >= 1e3) return (v / 1e3).toFixed(1).replace(/\.0$/, '') + 'k';
     return String(Math.round(v));
+  };
+  const getFxRate = (d) => {
+    const r = Number(d?.exchangeRate?.rate);
+    return Number.isFinite(r) && r > 0 ? r : DEFAULT_FX_RATE;
+  };
+  const fmtMoney = (usd, fxRate = DEFAULT_FX_RATE) => {
+    const u = Number(usd || 0);
+    if (currency === 'CNY') {
+      const cny = u * fxRate;
+      if (!Number.isFinite(cny) || cny <= 0) return '¥0.00';
+      if (cny < 0.01) return '¥' + cny.toFixed(4);
+      if (cny < 0.1) return '¥' + cny.toFixed(3);
+      return '¥' + cny.toFixed(2);
+    }
+    if (!Number.isFinite(u) || u <= 0) return '$0.00';
+    if (u < 0.01) return '$' + u.toFixed(4);
+    if (u < 1) return '$' + u.toFixed(3);
+    return '$' + u.toFixed(2);
+  };
+  const fmtRate = (usdRate, fxRate = DEFAULT_FX_RATE) => {
+    const val = Number(usdRate || 0) * (currency === 'CNY' ? fxRate : 1);
+    const sym = currency === 'CNY' ? '¥' : '$';
+    if (val >= 1) return sym + Number(val.toFixed(2));
+    return sym + Number(val.toFixed(4));
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -350,7 +386,7 @@
 
       .card {
         position: absolute; right: 0; bottom: calc(100% + 10px);
-        width: min(580px, calc(100vw - 32px));
+        width: min(620px, calc(100vw - 32px));
         padding: 14px 16px; border-radius: 14px;
         border: 1px solid var(--tp-border);
         background: var(--tp-bg); color: var(--tp-text);
@@ -410,6 +446,24 @@
         background: var(--tp-accent); flex-shrink: 0;
       }
 
+      .rate-strip {
+        margin-bottom: 9px; padding: 5px 9px; border-radius: 7px;
+        border: 1px dashed var(--tp-border); background: var(--tp-panel);
+        font-size: 10px; color: var(--tp-muted);
+        display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap;
+        font-variant-numeric: tabular-nums;
+      }
+      .rate-strip strong { color: var(--tp-text); font-weight: 600; }
+      .fx-toggle {
+        display: inline-flex; align-items: center; gap: 4px;
+        height: 19px; padding: 0 7px; border-radius: 999px;
+        border: 1px solid var(--tp-border-accent);
+        background: var(--tp-panel-accent); color: var(--tp-accent);
+        font-size: 10px; font-weight: 600; cursor: pointer;
+        transition: background 0.14s ease;
+        white-space: nowrap;
+      }
+      .fx-toggle:hover { background: var(--tp-btn-hover); }
       .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
       @media (max-width: 540px) { .cols { grid-template-columns: 1fr; } }
 
@@ -424,23 +478,75 @@
       }
       .panel-tag {
         display: flex; justify-content: space-between; align-items: center;
-        font-size: 11px; font-weight: 600; color: var(--tp-muted);
+        gap: 6px; font-size: 11px; font-weight: 600; color: var(--tp-muted);
         margin-bottom: 4px;
       }
-      .panel.accent .panel-tag span:first-child { color: var(--tp-accent); }
+      .panel.accent .panel-tag > span:first-child { color: var(--tp-accent); }
+      .turn-nav {
+        display: inline-flex; align-items: center; gap: 4px;
+      }
+      .turn-btn {
+        width: 18px; height: 18px; padding: 0; border-radius: 5px;
+        border: 1px solid var(--tp-border); background: var(--tp-panel);
+        color: var(--tp-text); font-size: 11px; line-height: 1;
+        display: inline-flex; align-items: center; justify-content: center;
+        cursor: pointer; transition: background 0.12s ease;
+      }
+      .turn-btn:hover:not(:disabled) { background: var(--tp-btn-hover); border-color: var(--tp-border-accent); }
+      .turn-btn:disabled { opacity: 0.35; cursor: default; }
+      .turn-idx-btn {
+        height: 18px; padding: 0 6px; border-radius: 5px;
+        border: 1px solid var(--tp-border); background: var(--tp-panel);
+        color: var(--tp-accent); font-size: 10px; font-weight: 600;
+        cursor: pointer; font-variant-numeric: tabular-nums;
+      }
+      .turn-idx-btn:hover { background: var(--tp-btn-hover); border-color: var(--tp-border-accent); }
+      .turn-drawer {
+        margin-top: 8px; padding: 7px 9px; border-radius: 9px;
+        border: 1px solid var(--tp-border); background: var(--tp-panel);
+        max-height: 148px; overflow-y: auto;
+      }
+      .turn-drawer-head {
+        display: flex; justify-content: space-between; align-items: center;
+        font-size: 10px; color: var(--tp-muted); margin-bottom: 5px;
+      }
+      .turn-row {
+        display: grid; grid-template-columns: auto 1fr auto auto; gap: 8px; align-items: center;
+        padding: 4px 6px; border-radius: 6px; cursor: pointer;
+        font-size: 10.5px; font-variant-numeric: tabular-nums;
+      }
+      .turn-row:hover { background: var(--tp-btn-hover); }
+      .turn-row.active { background: var(--tp-panel-accent); color: var(--tp-text); font-weight: 600; }
+      .turn-row-m { color: var(--tp-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .turn-row-cost { color: var(--tp-ok-fg); font-weight: 600; }
+      .big-row {
+        display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+      }
       .big-num {
         font-size: 20px; font-weight: 700; line-height: 1.2;
         letter-spacing: -0.02em; font-variant-numeric: tabular-nums;
       }
       .big-unit { font-size: 11px; font-weight: 500; color: var(--tp-muted); margin-left: 4px; }
+      .cost-pill {
+        font-size: 12px; font-weight: 700; line-height: 1.2;
+        padding: 2px 7px; border-radius: 6px;
+        background: var(--tp-ok-bg); color: var(--tp-ok-fg);
+        border: 1px solid var(--tp-ok-bd);
+        font-variant-numeric: tabular-nums; white-space: nowrap;
+      }
+      .cost-pill.unknown {
+        background: var(--tp-panel); color: var(--tp-muted); border-color: var(--tp-border);
+        font-weight: 500; font-size: 10.5px;
+      }
       .sub { font-size: 10.5px; color: var(--tp-muted); margin: 2px 0 9px; }
 
       .kv {
-        display: grid; grid-template-columns: 1fr auto; gap: 5px 10px;
+        display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 8px;
         font-size: 11px; font-variant-numeric: tabular-nums;
       }
-      .k { color: var(--tp-muted); }
-      .v { text-align: right; font-weight: 600; }
+      .k { color: var(--tp-muted); white-space: nowrap; }
+      .v { text-align: right; font-weight: 600; white-space: nowrap; }
+      .v.saved { color: var(--tp-ok-fg); }
 
       .ctx-box {
         margin-top: 10px; padding: 11px 12px; border-radius: 10px;
@@ -539,7 +645,8 @@
     const btn = el('button', 'btn');
     btn.type = 'button';
     const dot = el('span', 'dot');
-    const lblTxt = el('span', 'lbl-txt', '会话 0 · 上轮 0');
+    const zeroMoney = currency === 'CNY' ? '¥0.00' : '$0.00';
+    const lblTxt = el('span', 'lbl-txt', `会话 0 (${zeroMoney}) · 上轮 0 (${zeroMoney})`);
     btn.append(dot, lblTxt);
 
     const card = el('div', 'card');
@@ -570,19 +677,26 @@
       statePill.textContent = pinned ? '已固定 · 点空白处关闭' : '悬浮预览 · 点击固定';
     }
 
-    function buildStatPanel({ tag, countText, total, sub, rows, accent }) {
+    function buildStatPanel({ tag, countText, headerRight, total, costUsd, fxRate, hasPricing, sub, rows, accent }) {
       const panel = el('div', accent ? 'panel accent' : 'panel');
       const tagRow = el('div', 'panel-tag');
-      tagRow.append(el('span', '', tag), el('span', '', countText));
+      tagRow.append(el('span', '', tag), headerRight || el('span', '', countText));
 
+      const bigRow = el('div', 'big-row');
       const numRow = el('div', 'big-num');
       numRow.append(document.createTextNode(fmtNum(total)), el('span', 'big-unit', 'tok'));
+      const costBadge = el(
+        'span',
+        hasPricing ? 'cost-pill' : 'cost-pill unknown',
+        hasPricing ? fmtMoney(costUsd, fxRate) : '未知单价'
+      );
+      bigRow.append(numRow, costBadge);
 
       const kv = el('div', 'kv');
-      for (const [k, v] of rows) {
-        kv.append(el('span', 'k', k), el('span', 'v', v));
+      for (const [k, v, cls] of rows) {
+        kv.append(el('span', 'k', k), el('span', cls ? `v ${cls}` : 'v', v));
       }
-      panel.append(tagRow, numRow, el('div', 'sub', sub), kv);
+      panel.append(tagRow, bigRow, el('div', 'sub', sub), kv);
       return panel;
     }
 
@@ -690,8 +804,23 @@
       bodyEl.appendChild(el('div', 'err', msg));
     }
 
+    function updatePillSummary(d) {
+      if (!d) return;
+      const fx = getFxRate(d);
+      const lt = d.lastTurn || {};
+      const ltShort = fmtShort(lt.totalTokens || 0);
+      const totalCostPart =
+        (d.pricedCalls || 0) > 0 || (d.totalTokens || 0) === 0 ? ` (${fmtMoney(d.costUsd || 0, fx)})` : '';
+      const ltCostPart =
+        (lt.pricedCalls || 0) > 0 || (lt.totalTokens || 0) === 0 ? ` (${fmtMoney(lt.costUsd || 0, fx)})` : '';
+      lblTxt.textContent = `会话 ${fmtShort(d.totalTokens || 0)}${totalCostPart} · 上轮 ${ltShort}${ltCostPart}`;
+    }
+
     function renderStats(d) {
+      lastData = d;
       bodyEl.textContent = '';
+      const fx = getFxRate(d);
+      const unitLabel = currency === 'CNY' ? '¥' : '$';
       const models = Array.isArray(d.modelsUsed) ? d.modelsUsed : [];
       if (models.length > 1) {
         modelBadge.textContent = `当前: ${d.latestModel} · 共 ${models.length} 个模型`;
@@ -708,22 +837,89 @@
         for (const m of models) {
           const chip = el('span', m.isLatest ? 'model-chip active' : 'model-chip');
           if (m.isLatest) chip.appendChild(el('span', 'model-chip-dot'));
+          const costPart = m.pricedCalls > 0 ? ` · ${fmtMoney(m.costUsd, fx)}` : '';
           chip.appendChild(
             document.createTextNode(
-              `${m.name} · ${m.calls}次 / ${fmtShort(m.totalTokens)}`
+              `${m.name} · ${m.calls}次 / ${fmtShort(m.totalTokens)}${costPart}`
             )
           );
+          if (m.pricing) {
+            chip.title = `${m.pricing.family} 官网单价 (${unitLabel}/1M tok): 输入 ${fmtRate(m.pricing.input, fx)} · 缓存读 ${fmtRate(m.pricing.cacheRead, fx)} · 缓存写 ${fmtRate(m.pricing.cacheWrite, fx)} · 输出 ${fmtRate(m.pricing.output, fx)}`;
+          }
           strip.appendChild(chip);
         }
         bodyEl.appendChild(strip);
       }
+
+      if (d.latestPricing) {
+        const p = d.latestPricing;
+        const rateStrip = el('div', 'rate-strip');
+        const left = el('span', '', `官网单价 (${p.family} · ${unitLabel}/1M)`);
+        const fxBtn = el(
+          'button',
+          'fx-toggle',
+          currency === 'CNY' ? `RMB ¥ · 1$≈¥${fx.toFixed(2)}` : `USD $ · 切至 ¥`
+        );
+        fxBtn.type = 'button';
+        fxBtn.title = `点击切换人民币 / 美元显示（当前参考汇率 1 USD = ${fx.toFixed(4)} CNY，来源：${d.exchangeRate?.source === 'live' ? '实时汇率' : '最新基准'}）`;
+        fxBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          currency = currency === 'CNY' ? 'USD' : 'CNY';
+          try {
+            localStorage.setItem('agy_x_currency', currency);
+          } catch {}
+          updatePillSummary(lastData);
+          renderStats(lastData);
+        });
+
+        const right = el('span', '');
+        right.append(
+          document.createTextNode('入 '),
+          el('strong', '', fmtRate(p.input, fx)),
+          document.createTextNode(' · 缓读 '),
+          el('strong', '', fmtRate(p.cacheRead, fx)),
+          document.createTextNode(' · 缓写 '),
+          el('strong', '', fmtRate(p.cacheWrite, fx)),
+          document.createTextNode(' · 出 '),
+          el('strong', '', fmtRate(p.output, fx))
+        );
+        rateStrip.append(left, fxBtn, right);
+        bodyEl.appendChild(rateStrip);
+      }
+
+      const buildCostRows = (b) => {
+        const hasP = (b.pricedCalls || 0) > 0;
+        if (!hasP) return [];
+        const cacheTotalUsd = (b.cacheReadCostUsd || 0) + (b.cacheWriteCostUsd || 0);
+        const rows = [
+          [
+            '费用拆解',
+            `入 ${fmtMoney(b.inputCostUsd, fx)} · 缓 ${fmtMoney(cacheTotalUsd, fx)} · 出 ${fmtMoney(b.outputCostUsd, fx)}`,
+          ],
+        ];
+        if ((b.cacheSavedUsd || 0) > 0.0001) {
+          rows.push(['缓存已省', `-${fmtMoney(b.cacheSavedUsd, fx)}`, 'saved']);
+        }
+        return rows;
+      };
+
+      const turns = Array.isArray(d.turns) && d.turns.length > 0 ? d.turns : d.lastTurn?.calls ? [d.lastTurn] : [];
+      if (activeTurnIndex < 0 || activeTurnIndex >= turns.length) {
+        activeTurnIndex = Math.max(0, turns.length - 1);
+      }
+      const viewTurn = turns[activeTurnIndex] || d.lastTurn || {};
+      const isLatestTurn = turns.length === 0 || activeTurnIndex === turns.length - 1;
+      const turnNo = viewTurn.turnIndex || (turns.length > 0 ? activeTurnIndex + 1 : 0);
 
       const cols = el('div', 'cols');
       const totalPanel = buildStatPanel({
         tag: '累计总消耗',
         countText: `${d.calls} 次请求`,
         total: d.totalTokens,
-        sub: '主会话全量历史吞吐（含重复缓存读）',
+        costUsd: d.costUsd || 0,
+        fxRate: fx,
+        hasPricing: (d.pricedCalls || 0) > 0 || (d.totalTokens || 0) === 0,
+        sub: `主会话共 ${turns.length || 0} 轮历史吞吐（含重复缓存读）`,
         accent: false,
         rows: [
           ['新增输入', fmtNum(d.inputTokens)],
@@ -731,27 +927,100 @@
           ['└ 思考 / 正文', `${fmtShort(d.thinkingOutputTokens)} / ${fmtShort(d.responseOutputTokens)}`],
           ['缓存读取', fmtNum(d.cacheReadTokens)],
           ['累计命中率', (d.cacheHitRate * 100).toFixed(1) + '%'],
+          ...buildCostRows(d),
         ],
       });
 
-      const lt = d.lastTurn || {};
+      const turnNav = el('span', 'turn-nav');
+      const prevBtn = el('button', 'turn-btn', '‹');
+      prevBtn.type = 'button';
+      prevBtn.title = '查看上一轮';
+      prevBtn.disabled = turns.length <= 1 || activeTurnIndex <= 0;
+      prevBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (activeTurnIndex > 0) {
+          activeTurnIndex -= 1;
+          renderStats(lastData);
+        }
+      });
+
+      const idxBtn = el('button', 'turn-idx-btn', turns.length > 0 ? `${turnNo}/${turns.length}` : '0/0');
+      idxBtn.type = 'button';
+      idxBtn.title = '点击展开/收起全部轮次记录';
+      idxBtn.disabled = turns.length === 0;
+      idxBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        turnListOpen = !turnListOpen;
+        renderStats(lastData);
+      });
+
+      const nextBtn = el('button', 'turn-btn', '›');
+      nextBtn.type = 'button';
+      nextBtn.title = '查看下一轮';
+      nextBtn.disabled = turns.length <= 1 || activeTurnIndex >= turns.length - 1;
+      nextBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (activeTurnIndex < turns.length - 1) {
+          activeTurnIndex += 1;
+          renderStats(lastData);
+        }
+      });
+      turnNav.append(prevBtn, idxBtn, nextBtn, el('span', '', `· ${viewTurn.calls || 0}次`));
+
+      const turnSub =
+        turns.length > 0
+          ? `${isLatestTurn ? `最新第 ${turnNo} 轮` : `历史第 ${turnNo} 轮`} · ${viewTurn.model || d.latestModel || '—'}`
+          : '仅保留每轮对话的聚合开销';
+
       const lastPanel = buildStatPanel({
-        tag: '上一轮消耗',
-        countText: `最近 1 轮 · ${lt.calls || 0} 次请求`,
-        total: lt.totalTokens || 0,
-        sub: '仅保留最近一轮对话的聚合开销',
+        tag: isLatestTurn ? '上一轮消耗' : `第 ${turnNo} 轮消耗`,
+        headerRight: turnNav,
+        total: viewTurn.totalTokens || 0,
+        costUsd: viewTurn.costUsd || 0,
+        fxRate: fx,
+        hasPricing: (viewTurn.pricedCalls || 0) > 0 || (viewTurn.totalTokens || 0) === 0,
+        sub: turnSub,
         accent: true,
         rows: [
-          ['新增输入', fmtNum(lt.inputTokens || 0)],
-          ['输出总计', fmtNum(lt.outputTokens || 0)],
-          ['└ 思考 / 正文', `${fmtShort(lt.thinkingOutputTokens || 0)} / ${fmtShort(lt.responseOutputTokens || 0)}`],
-          ['缓存读取', fmtNum(lt.cacheReadTokens || 0)],
-          ['本轮命中 / TTFT', `${((lt.cacheHitRate || 0) * 100).toFixed(1)}% · ${d.latestTtft || '—'}`],
+          ['新增输入', fmtNum(viewTurn.inputTokens || 0)],
+          ['输出总计', fmtNum(viewTurn.outputTokens || 0)],
+          ['└ 思考 / 正文', `${fmtShort(viewTurn.thinkingOutputTokens || 0)} / ${fmtShort(viewTurn.responseOutputTokens || 0)}`],
+          ['缓存读取', fmtNum(viewTurn.cacheReadTokens || 0)],
+          ['本轮命中 / TTFT', `${((viewTurn.cacheHitRate || 0) * 100).toFixed(1)}% · ${viewTurn.ttft || d.latestTtft || '—'}`],
+          ...buildCostRows(viewTurn),
         ],
       });
 
       cols.append(totalPanel, lastPanel);
       bodyEl.appendChild(cols);
+
+      if (turnListOpen && turns.length > 0) {
+        const drawer = el('div', 'turn-drawer');
+        const dHead = el('div', 'turn-drawer-head');
+        dHead.append(
+          el('span', '', `已自动保存全部 ${turns.length} 轮记录 (~/.agy-x/history/)`),
+          el('span', '', '点击任意轮次切换详情')
+        );
+        drawer.appendChild(dHead);
+        for (let i = turns.length - 1; i >= 0; i -= 1) {
+          const t = turns[i];
+          const row = el('div', i === activeTurnIndex ? 'turn-row active' : 'turn-row');
+          row.append(
+            el('span', '', `第 ${t.turnIndex} 轮 (${t.calls}次)`),
+            el('span', 'turn-row-m', t.model || '—'),
+            el('span', '', `${fmtShort(t.totalTokens)} tok`),
+            el('span', 'turn-row-cost', t.pricedCalls > 0 ? fmtMoney(t.costUsd, fx) : '—')
+          );
+          row.addEventListener('click', (e) => {
+            e.stopPropagation();
+            activeTurnIndex = i;
+            renderStats(lastData);
+          });
+          drawer.appendChild(row);
+        }
+        bodyEl.appendChild(drawer);
+      }
+
       bodyEl.appendChild(buildContextSection(d));
     }
 
@@ -761,10 +1030,12 @@
       if (!cid) {
         lastFetchCid = '';
         lastFetchAt = 0;
-        lblTxt.textContent = '会话 0 · 上轮 0';
+        activeTurnIndex = -1;
+        turnListOpen = false;
         modelBadge.hidden = true;
-        renderStats({
+        const emptyData = {
           cascadeId: '',
+          exchangeRate: { rate: DEFAULT_FX_RATE, source: 'fallback', updatedAt: '2026-12-08' },
           totalSteps: 0,
           calls: 0,
           inputTokens: 0,
@@ -775,7 +1046,11 @@
           cacheWriteTokens: 0,
           totalTokens: 0,
           cacheHitRate: 0,
+          costUsd: 0,
+          pricedCalls: 0,
+          turns: [],
           lastTurn: {
+            turnIndex: 0,
             calls: 0,
             inputTokens: 0,
             outputTokens: 0,
@@ -784,6 +1059,8 @@
             cacheReadTokens: 0,
             totalTokens: 0,
             cacheHitRate: 0,
+            costUsd: 0,
+            pricedCalls: 0,
           },
           modelsUsed: [],
           latestContextTokens: 0,
@@ -792,9 +1069,12 @@
           remainingTokens: 512000,
           remainingRatio: 1,
           latestModel: '',
+          latestPricing: null,
           latestTtft: '',
           contextBreakdown: { source: 'estimated', totalContextTokens: 0, maxContextTokens: 512000, items: [] },
-        });
+        };
+        updatePillSummary(emptyData);
+        renderStats(emptyData);
         footEl.textContent = '';
         footEl.append(
           el('span', 'foot-id', '新会话 · 暂无对话记录'),
@@ -812,11 +1092,20 @@
         bodyEl.textContent = '正在读取会话统计...';
       }
       try {
+        const prevCid = lastFetchCid;
+        const prevTurnLen = Array.isArray(lastData?.turns) ? lastData.turns.length : 0;
+        const wasOnLatest = activeTurnIndex < 0 || (prevTurnLen > 0 && activeTurnIndex === prevTurnLen - 1);
         const d = await queryTokens(cid);
         lastFetchAt = Date.now();
         lastFetchCid = cid;
-        const ltShort = fmtShort(d.lastTurn?.totalTokens || 0);
-        lblTxt.textContent = `会话 ${fmtShort(d.totalTokens)} · 上轮 ${ltShort}`;
+        const newTurnLen = Array.isArray(d.turns) ? d.turns.length : 0;
+        if (cid !== prevCid || wasOnLatest || activeTurnIndex >= newTurnLen) {
+          activeTurnIndex = Math.max(0, newTurnLen - 1);
+        }
+        if (cid !== prevCid) {
+          turnListOpen = false;
+        }
+        updatePillSummary(d);
         renderStats(d);
         footEl.textContent = '';
         const srcText = d.contextBreakdown?.source === 'exact' ? '官方精准拆解' : '字符估算拆解';

@@ -11,6 +11,94 @@ import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const HISTORY_DIR = path.join(os.homedir(), '.agy-x', 'history');
+const DEFAULT_USD_TO_CNY = 6.6797;
+const FX_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+let fxCache = {
+  rate: DEFAULT_USD_TO_CNY,
+  source: 'fallback',
+  updatedAt: '2026-12-08',
+  fetchedAt: 0,
+};
+let fxInFlight = null;
+const savedHistorySig = new Map();
+
+async function fetchUsdToCnyRate() {
+  const now = Date.now();
+  if (fxCache.fetchedAt > 0 && now - fxCache.fetchedAt < FX_CACHE_TTL_MS) {
+    return { rate: fxCache.rate, source: fxCache.source, updatedAt: fxCache.updatedAt };
+  }
+  if (fxInFlight) return fxInFlight;
+
+  fxInFlight = (async () => {
+    const endpoints = [
+      {
+        url: 'https://open.er-api.com/v6/latest/USD',
+        parse: (d) => ({ rate: Number(d?.rates?.CNY), updatedAt: String(d?.time_last_update_utc || '') }),
+      },
+      {
+        url: 'https://api.frankfurter.app/latest?from=USD&to=CNY',
+        parse: (d) => ({ rate: Number(d?.rates?.CNY), updatedAt: String(d?.date || '') }),
+      },
+    ];
+    for (const ep of endpoints) {
+      try {
+        const res = await fetch(ep.url, { signal: AbortSignal.timeout(2200) });
+        if (!res.ok) continue;
+        const data = await res.json();
+        const parsed = ep.parse(data);
+        if (Number.isFinite(parsed.rate) && parsed.rate > 1 && parsed.rate < 20) {
+          fxCache = {
+            rate: parsed.rate,
+            source: 'live',
+            updatedAt: parsed.updatedAt || new Date().toISOString().slice(0, 10),
+            fetchedAt: Date.now(),
+          };
+          return { rate: fxCache.rate, source: fxCache.source, updatedAt: fxCache.updatedAt };
+        }
+      } catch {}
+    }
+    fxCache.fetchedAt = Date.now();
+    return { rate: fxCache.rate, source: fxCache.source, updatedAt: fxCache.updatedAt };
+  })().finally(() => {
+    fxInFlight = null;
+  });
+
+  return fxInFlight;
+}
+
+function persistConversationHistory(payload) {
+  try {
+    if (!payload?.cascadeId || !Array.isArray(payload.turns) || payload.turns.length === 0) return;
+    const sig = `${payload.calls}:${payload.totalTokens}:${payload.turns.length}`;
+    if (savedHistorySig.get(payload.cascadeId) === sig) return;
+    savedHistorySig.set(payload.cascadeId, sig);
+
+    fs.mkdirSync(HISTORY_DIR, { recursive: true });
+    const safeId = String(payload.cascadeId).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const filePath = path.join(HISTORY_DIR, `${safeId}.json`);
+    const rate = payload.exchangeRate?.rate || DEFAULT_USD_TO_CNY;
+    const record = {
+      cascadeId: payload.cascadeId,
+      conversationTitle: payload.conversationTitle || '',
+      updatedAt: new Date().toISOString(),
+      exchangeRate: payload.exchangeRate,
+      calls: payload.calls,
+      totalTokens: payload.totalTokens,
+      costUsd: payload.costUsd,
+      costCny: payload.costUsd * rate,
+      cacheSavedUsd: payload.cacheSavedUsd,
+      cacheSavedCny: payload.cacheSavedUsd * rate,
+      turns: payload.turns.map((t) => ({
+        ...t,
+        costCny: t.costUsd * rate,
+        cacheSavedCny: t.cacheSavedUsd * rate,
+      })),
+    };
+    fs.promises.writeFile(filePath, JSON.stringify(record, null, 2), 'utf8').catch(() => {});
+  } catch {}
+}
 
 function findAgyNodeBinary() {
   const candidates = [];
@@ -124,6 +212,108 @@ function formatDurationShort(raw) {
   return Number.isFinite(val) ? `${val.toFixed(2)}s` : s;
 }
 
+/**
+ * Official API token pricing in USD per 1M tokens (checked 2026-12-04).
+ */
+const MODEL_PRICING_TABLE = [
+  {
+    family: 'Gemini 4 Carbon / Argon',
+    match: /(?:gemini[-_\s]*4[-_\s]*(?:carbon|argon)|orchestrator\s*\((?:carbon|argon)\)|MODEL_PLACEHOLDER_M(?:427|437|438|667|681))/i,
+    input: 4.0,
+    cacheRead: 0.2,
+    cacheWrite: 5.0,
+    output: 20.0,
+  },
+  {
+    family: 'Gemini 4 Neon',
+    match: /(?:gemini[-_\s]*4[-_\s]*neon|orchestrator\s*\(neon\)|MODEL_PLACEHOLDER_M(?:532|533|534|535|537))/i,
+    input: 3.0,
+    cacheRead: 0.15,
+    cacheWrite: 3.75,
+    output: 15.0,
+  },
+  {
+    family: 'Gemini 4 Hydrogen',
+    match: /(?:gemini[-_\s]*4[-_\s]*hydrogen|MODEL_PLACEHOLDER_M(?:525|526|527|528|530))/i,
+    input: 1.5,
+    cacheRead: 0.075,
+    cacheWrite: 1.875,
+    output: 7.5,
+  },
+  {
+    family: 'Claude Opus 5.5',
+    match: /(?:claude[-_\s]*opus[-_\s]*5\.?5|MODEL_PLACEHOLDER_M(?:400|401|402))/i,
+    input: 4.0,
+    cacheRead: 0.2,
+    cacheWrite: 5.0,
+    output: 20.0,
+  },
+  {
+    family: 'Claude Sonnet 5.5',
+    match: /(?:claude[-_\s]*sonnet[-_\s]*5\.?5|MODEL_PLACEHOLDER_M(?:403|404|405))/i,
+    input: 2.0,
+    cacheRead: 0.1,
+    cacheWrite: 2.5,
+    output: 10.0,
+  },
+  {
+    family: 'Claude Haiku 5.5',
+    match: /claude[-_\s]*haiku[-_\s]*5\.?5/i,
+    resolveTier: (ctx) =>
+      ctx > 100000
+        ? { input: 0.5, cacheRead: 0.05, cacheWrite: 0.625, output: 2.5 }
+        : { input: 0.1, cacheRead: 0.01, cacheWrite: 0.125, output: 0.5 },
+  },
+  {
+    family: 'Gemini 3.8 Flash',
+    match: /gemini[-_\s]*3\.?8[-_\s]*flash/i,
+    input: 0.75,
+    cacheRead: 0.075,
+    cacheWrite: 0.9375,
+    output: 3.75,
+  },
+  {
+    family: 'Gemini 3.1 Pro',
+    match: /gemini[-_\s]*3\.?1[-_\s]*pro/i,
+    resolveTier: (ctx) =>
+      ctx > 200000
+        ? { input: 4.0, cacheRead: 0.4, cacheWrite: 5.0, output: 18.0 }
+        : { input: 2.0, cacheRead: 0.2, cacheWrite: 2.5, output: 12.0 },
+  },
+];
+
+function resolveModelPricing(modelName, rawModel) {
+  const key = `${modelName || ''} ${rawModel || ''}`.trim();
+  if (!key) return null;
+  return MODEL_PRICING_TABLE.find((entry) => entry.match.test(key)) || null;
+}
+
+function calcCallCost(pricing, u) {
+  if (!pricing) return null;
+  const ctx = u.inp + u.cRead + u.cWrite;
+  const rates = typeof pricing.resolveTier === 'function' ? pricing.resolveTier(ctx) : pricing;
+  const inputCost = (u.inp / 1e6) * rates.input;
+  const cacheReadCost = (u.cRead / 1e6) * rates.cacheRead;
+  const cacheWriteCost = (u.cWrite / 1e6) * rates.cacheWrite;
+  const outputCost = (u.out / 1e6) * rates.output;
+  const cacheSaved = Math.max(0, (u.cRead / 1e6) * (rates.input - rates.cacheRead));
+  return {
+    family: pricing.family,
+    rates: {
+      input: rates.input,
+      cacheRead: rates.cacheRead,
+      cacheWrite: rates.cacheWrite,
+      output: rates.output,
+    },
+    inputCost,
+    cacheReadCost,
+    cacheWriteCost,
+    outputCost,
+    totalCost: inputCost + cacheReadCost + cacheWriteCost + outputCost,
+    cacheSaved,
+  };
+}
+
 function createEmptyBucket() {
   return {
     calls: 0,
@@ -135,10 +325,18 @@ function createEmptyBucket() {
     cacheWriteTokens: 0,
     totalTokens: 0,
     cacheHitRate: 0,
+    inputCostUsd: 0,
+    outputCostUsd: 0,
+    cacheReadCostUsd: 0,
+    cacheWriteCostUsd: 0,
+    costUsd: 0,
+    cacheSavedUsd: 0,
+    pricedCalls: 0,
+    unpricedCalls: 0,
   };
 }
 
-function addUsageToBucket(bucket, u) {
+function addUsageToBucket(bucket, u, cost) {
   bucket.calls += 1;
   bucket.inputTokens += u.inp;
   bucket.outputTokens += u.out;
@@ -146,6 +344,17 @@ function addUsageToBucket(bucket, u) {
   bucket.responseOutputTokens += u.resp;
   bucket.cacheReadTokens += u.cRead;
   bucket.cacheWriteTokens += u.cWrite;
+  if (cost) {
+    bucket.pricedCalls += 1;
+    bucket.inputCostUsd += cost.inputCost;
+    bucket.outputCostUsd += cost.outputCost;
+    bucket.cacheReadCostUsd += cost.cacheReadCost;
+    bucket.cacheWriteCostUsd += cost.cacheWriteCost;
+    bucket.costUsd += cost.totalCost;
+    bucket.cacheSavedUsd += cost.cacheSaved;
+  } else {
+    bucket.unpricedCalls += 1;
+  }
 }
 
 function finalizeBucket(bucket) {
@@ -309,20 +518,21 @@ async function fetchConversationTokens(cascadeId) {
   }
 
   const titlePromise = fetchConversationTitle(lsAddress, csrfToken, cascadeId);
+  const fxPromise = fetchUsdToCnyRate();
 
   let offset = 0;
   let totalSteps = 0;
   const totalBucket = createEmptyBucket();
 
-  // Only retain the latest turn (grouped by executionId)
-  let lastTurnId = null;
-  let lastTurnBucket = createEmptyBucket();
+  // Retain every turn in order (grouped by executionId)
+  const turnMap = new Map();
 
   // Track all models used across this conversation
   const modelMap = new Map();
 
   let latestContextTokens = 0;
   let latestModel = '';
+  let latestPricing = null;
   let latestTtft = '';
   let latestChatModel = null;
 
@@ -371,26 +581,43 @@ async function fetchConversationTokens(cascadeId) {
       };
       if (u.inp + u.out + u.cRead + u.cWrite <= 0) continue;
 
-      addUsageToBucket(totalBucket, u);
+      const modelName = String(val?.modelDisplayName || usage?.model || 'Unknown Model');
+      const pricingRule = resolveModelPricing(val?.modelDisplayName, usage?.model || val?.model);
+      const callCost = calcCallCost(pricingRule, u);
+
+      addUsageToBucket(totalBucket, u, callCost);
 
       const turnKey = gm?.executionId ? String(gm.executionId) : `call_${totalBucket.calls}`;
-      if (turnKey !== lastTurnId) {
-        lastTurnId = turnKey;
-        lastTurnBucket = createEmptyBucket();
+      let turnEntry = turnMap.get(turnKey);
+      if (!turnEntry) {
+        turnEntry = {
+          executionId: turnKey,
+          model: modelName,
+          ttft: '',
+          ...createEmptyBucket(),
+        };
+        turnMap.set(turnKey, turnEntry);
       }
-      addUsageToBucket(lastTurnBucket, u);
+      addUsageToBucket(turnEntry, u, callCost);
+      turnEntry.model = modelName;
+      if (val?.timeToFirstToken) {
+        const formattedTtft = formatDurationShort(val.timeToFirstToken);
+        turnEntry.ttft = formattedTtft;
+        latestTtft = formattedTtft;
+      }
 
-      const modelName = String(val?.modelDisplayName || usage?.model || 'Unknown Model');
       let mEntry = modelMap.get(modelName);
       if (!mEntry) {
-        mEntry = { name: modelName, ...createEmptyBucket() };
+        mEntry = { name: modelName, pricing: callCost ? { family: callCost.family, ...callCost.rates } : null, ...createEmptyBucket() };
         modelMap.set(modelName, mEntry);
+      } else if (callCost) {
+        mEntry.pricing = { family: callCost.family, ...callCost.rates };
       }
-      addUsageToBucket(mEntry, u);
+      addUsageToBucket(mEntry, u, callCost);
 
       latestContextTokens = u.inp + u.cRead + u.cWrite;
       latestModel = modelName;
-      if (val?.timeToFirstToken) latestTtft = formatDurationShort(val.timeToFirstToken);
+      if (callCost) latestPricing = { family: callCost.family, ...callCost.rates };
       if (gm?.chatModel) latestChatModel = gm.chatModel;
     }
 
@@ -400,7 +627,16 @@ async function fetchConversationTokens(cascadeId) {
   }
 
   finalizeBucket(totalBucket);
-  finalizeBucket(lastTurnBucket);
+  const turns = [...turnMap.values()]
+    .filter((t) => t.calls > 0)
+    .map((t, idx) => ({
+      turnIndex: idx + 1,
+      ...finalizeBucket(t),
+    }));
+  const lastTurn =
+    turns.length > 0
+      ? turns[turns.length - 1]
+      : { executionId: '', turnIndex: 0, model: '', ttft: '', ...createEmptyBucket() };
 
   const modelsUsed = [...modelMap.values()]
     .map((m) => ({
@@ -416,17 +652,16 @@ async function fetchConversationTokens(cascadeId) {
   const remainingTokens = Math.max(0, maxContextTokens - effectiveContextTokens);
   const remainingRatio = Math.max(0, 1 - usedRatio);
 
-  const conversationTitle = await titlePromise;
+  const [conversationTitle, exchangeRate] = await Promise.all([titlePromise, fxPromise]);
 
-  return {
+  const result = {
     cascadeId,
     conversationTitle,
+    exchangeRate,
     totalSteps,
     ...totalBucket,
-    lastTurn: {
-      executionId: lastTurnId || '',
-      ...lastTurnBucket,
-    },
+    turns,
+    lastTurn,
     modelsUsed,
     latestContextTokens: effectiveContextTokens,
     maxContextTokens,
@@ -435,9 +670,13 @@ async function fetchConversationTokens(cascadeId) {
     remainingTokens,
     remainingRatio,
     latestModel,
+    latestPricing,
     latestTtft,
     contextBreakdown,
   };
+
+  persistConversationHistory(result);
+  return result;
 }
 
 class CdpClient {
