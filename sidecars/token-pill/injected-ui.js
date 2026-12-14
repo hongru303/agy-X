@@ -152,7 +152,7 @@
     else entry.reject(new Error(payload?.error || 'Query failed'));
   };
 
-  function queryTokens(cascadeId) {
+  function queryTokens(cascadeId, force = false) {
     return new Promise((resolve, reject) => {
       if (typeof window[BINDING_NAME] !== 'function') {
         reject(new Error(`CDP binding ${BINDING_NAME} is not attached.`));
@@ -166,8 +166,82 @@
           reject(new Error('Query timeout'));
         }
       }, 9000);
-      window[BINDING_NAME](JSON.stringify({ id, cascadeId }));
+      window[BINDING_NAME](JSON.stringify({ id, cascadeId, force: !!force }));
     });
+  }
+
+  function queryQuotaOnly(force = false) {
+    return new Promise((resolve, reject) => {
+      if (typeof window[BINDING_NAME] !== 'function') {
+        reject(new Error(`CDP binding ${BINDING_NAME} is not attached.`));
+        return;
+      }
+      const id = reqSeq++;
+      PENDING.set(id, { resolve, reject });
+      setTimeout(() => {
+        if (PENDING.has(id)) {
+          PENDING.delete(id);
+          reject(new Error('Quota query timeout'));
+        }
+      }, 6000);
+      window[BINDING_NAME](JSON.stringify({ id, action: 'quota', force: !!force }));
+    });
+  }
+
+  let cachedQuotaSummary = null;
+
+  function quotaColorClass(frac) {
+    if (frac === null || frac === undefined || !Number.isFinite(frac)) return 'na';
+    const pct = frac * 100;
+    if (pct >= 70) return 'high';
+    if (pct >= 30) return 'mid';
+    return 'low';
+  }
+
+  function quotaLevelLabel(frac) {
+    if (frac === null || frac === undefined || !Number.isFinite(frac)) return '未知';
+    const pct = frac * 100;
+    if (pct >= 70) return '充足';
+    if (pct >= 30) return '适中';
+    return '紧张';
+  }
+
+  function pickQuotaEmoji(frac) {
+    const list = Array.isArray(window.__AGY_X_QUOTA_EMOJIS__) ? window.__AGY_X_QUOTA_EMOJIS__ : [];
+    if (list.length === 0) return '';
+    if (frac === null || frac === undefined || !Number.isFinite(frac)) return list[0];
+    const clamped = Math.max(0, Math.min(1, frac));
+    const idx = Math.min(list.length - 1, Math.max(0, Math.floor((1 - clamped) * list.length)));
+    return list[idx];
+  }
+
+  function fmtQuotaReset(resetTime, fallbackDesc) {
+    if (!resetTime) {
+      return fallbackDesc || '满额可用';
+    }
+    const ts = Date.parse(resetTime);
+    if (!Number.isFinite(ts)) return fallbackDesc || resetTime;
+    const diffMs = ts - Date.now();
+    const d = new Date(ts);
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const now = new Date();
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    const timeStr = sameDay
+      ? `今日 ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+      : `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    if (diffMs <= 0) return `即将重置 · ${timeStr}`;
+    const totalMin = Math.ceil(diffMs / 60000);
+    const days = Math.floor(totalMin / 1440);
+    const hours = Math.floor((totalMin % 1440) / 60);
+    const mins = totalMin % 60;
+    let rel = '';
+    if (days > 0) rel = `${days}天${hours > 0 ? `${hours}小时` : ''}`;
+    else if (hours > 0) rel = `${hours}小时${mins > 0 ? `${mins}分` : ''}`;
+    else rel = `${mins}分钟`;
+    return `${rel}后重置 · ${timeStr}`;
   }
 
   /**
@@ -315,6 +389,11 @@
         --tp-danger-bg: rgba(239, 68, 68, 0.14);
         --tp-danger-fg: #f87171;
         --tp-danger-bd: rgba(239, 68, 68, 0.34);
+        --tp-quota-high: #34d399;
+        --tp-quota-mid: #60a5fa;
+        --tp-quota-low: #f87171;
+        --tp-quota-track: rgba(148, 163, 184, 0.20);
+        --tp-tip-bg: rgba(15, 20, 30, 0.98);
         font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         font-size: 11px;
       }
@@ -339,9 +418,51 @@
         --tp-danger-bg: rgba(220, 38, 38, 0.10);
         --tp-danger-fg: #dc2626;
         --tp-danger-bd: rgba(220, 38, 38, 0.28);
+        --tp-quota-high: #10b981;
+        --tp-quota-mid: #3b82f6;
+        --tp-quota-low: #ef4444;
+        --tp-quota-track: rgba(15, 23, 42, 0.10);
+        --tp-tip-bg: rgba(255, 255, 255, 0.99);
       }
       * { box-sizing: border-box; }
+      .bar-row { display: inline-flex; align-items: center; gap: 6px; }
       .wrap { position: relative; display: inline-flex; align-items: center; }
+      .bar-quota-rings {
+        display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
+      }
+      .bar-quota-rings[hidden] { display: none; }
+      .bar-quota-orb {
+        position: relative;
+        width: 24px; height: 24px;
+        display: inline-flex; align-items: center; justify-content: center;
+        border-radius: 999px;
+        cursor: default; user-select: none;
+        transition: transform 0.16s ease, filter 0.16s ease;
+      }
+      .bar-quota-orb:hover {
+        transform: scale(1.12);
+        filter: drop-shadow(0 2px 5px rgba(15, 23, 42, 0.18));
+      }
+      .bar-quota-svg {
+        width: 24px; height: 24px; display: block; overflow: visible;
+      }
+      .bar-quota-svg .quota-arc-track,
+      .bar-quota-svg .quota-arc-fill {
+        stroke-width: 2.6;
+      }
+      .bar-quota-emoji {
+        position: absolute; left: 50%; top: 50%;
+        width: 16px; height: 16px;
+        transform: translate(-50%, -50%);
+        object-fit: contain; pointer-events: none;
+      }
+      .bar-quota-orb .quota-tip {
+        top: auto; bottom: calc(100% + 9px); right: 0;
+        transform: translateY(4px);
+      }
+      .bar-quota-orb:hover .quota-tip {
+        opacity: 1; visibility: visible; transform: translateY(0);
+      }
 
       .btn {
         display: inline-flex; align-items: center; gap: 5px;
@@ -427,6 +548,122 @@
 
       .models-strip {
         display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px;
+      }
+      .head-quota-dock {
+        display: inline-flex; align-items: center; gap: 5px;
+        padding: 2px 5px; border-radius: 999px;
+        border: 1px solid var(--tp-border);
+        background: var(--tp-panel);
+        flex-shrink: 0;
+      }
+      .head-quota-dock[hidden] { display: none; }
+      .quota-orb {
+        position: relative;
+        display: inline-flex; align-items: center; justify-content: center;
+        cursor: default; user-select: none;
+      }
+      .quota-orb-ring {
+        position: relative; width: 28px; height: 28px;
+        display: inline-flex; align-items: center; justify-content: center;
+        border-radius: 999px;
+        transition: transform 0.16s ease, filter 0.16s ease;
+      }
+      .quota-orb:hover .quota-orb-ring {
+        transform: scale(1.1);
+        filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.18));
+      }
+      .quota-orb-svg {
+        width: 28px; height: 28px; display: block; overflow: visible;
+      }
+      .quota-arc-track {
+        fill: none; stroke: var(--tp-quota-track); stroke-width: 2.8; stroke-linecap: round;
+      }
+      .quota-arc-fill {
+        fill: none; stroke-width: 2.8; stroke-linecap: round;
+        transition: stroke-dashoffset 0.35s ease, stroke 0.25s ease;
+      }
+      .quota-arc-fill.high { stroke: var(--tp-quota-high); }
+      .quota-arc-fill.mid { stroke: var(--tp-quota-mid); }
+      .quota-arc-fill.low { stroke: var(--tp-quota-low); }
+      .quota-arc-fill.na { stroke: var(--tp-quota-track); }
+      .quota-orb-emoji {
+        position: absolute; left: 50%; top: 50%;
+        width: 18px; height: 18px;
+        transform: translate(-50%, -50%);
+        object-fit: contain; pointer-events: none;
+      }
+
+      .quota-tip {
+        position: absolute; top: calc(100% + 7px); right: 0;
+        width: 252px; padding: 11px 12px; border-radius: 11px;
+        border: 1px solid var(--tp-border);
+        background: var(--tp-tip-bg); color: var(--tp-text);
+        box-shadow: var(--tp-shadow);
+        backdrop-filter: blur(16px);
+        z-index: 10020;
+        opacity: 0; visibility: hidden; pointer-events: none;
+        transform: translateY(-4px);
+        transition: opacity 0.15s ease, transform 0.15s ease, visibility 0.15s ease;
+      }
+      .quota-orb:hover .quota-tip {
+        opacity: 1; visibility: visible; transform: translateY(0);
+      }
+      .quota-tip-head {
+        display: flex; align-items: center; justify-content: space-between;
+        gap: 8px; margin-bottom: 8px;
+      }
+      .quota-tip-title-wrap {
+        display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+      }
+      .quota-tip-emoji {
+        width: 20px; height: 20px; object-fit: contain; flex-shrink: 0;
+      }
+      .quota-tip-title {
+        font-size: 12px; font-weight: 650; color: var(--tp-text); white-space: nowrap;
+      }
+      .quota-tip-badge {
+        font-size: 9.5px; font-weight: 650; padding: 1px 6px; border-radius: 999px;
+        border: 1px solid transparent; white-space: nowrap;
+      }
+      .quota-tip-badge.high { color: var(--tp-quota-high); background: var(--tp-ok-bg); border-color: var(--tp-ok-bd); }
+      .quota-tip-badge.mid { color: var(--tp-quota-mid); background: var(--tp-panel-accent); border-color: var(--tp-border-accent); }
+      .quota-tip-badge.low { color: var(--tp-quota-low); background: var(--tp-danger-bg); border-color: var(--tp-danger-bd); }
+      .quota-tip-badge.na { color: var(--tp-muted); background: var(--tp-panel); border-color: var(--tp-border); }
+      .quota-tip-models {
+        font-size: 9.5px; color: var(--tp-muted); line-height: 1.38;
+        margin-bottom: 8px;
+      }
+      .quota-tip-item {
+        padding: 6px 8px; border-radius: 8px;
+        border: 1px solid var(--tp-border); background: var(--tp-panel);
+        margin-bottom: 6px;
+      }
+      .quota-tip-item:last-of-type { margin-bottom: 0; }
+      .quota-tip-row {
+        display: flex; justify-content: space-between; align-items: baseline;
+        gap: 6px; margin-bottom: 4px; font-variant-numeric: tabular-nums;
+      }
+      .quota-tip-k { font-size: 10px; font-weight: 600; color: var(--tp-text); }
+      .quota-tip-v { font-size: 11px; font-weight: 700; }
+      .quota-tip-v.high { color: var(--tp-quota-high); }
+      .quota-tip-v.mid { color: var(--tp-quota-mid); }
+      .quota-tip-v.low { color: var(--tp-quota-low); }
+      .quota-tip-v.na { color: var(--tp-muted); }
+      .quota-tip-bar {
+        height: 4.5px; border-radius: 999px; overflow: hidden;
+        background: var(--tp-quota-track); margin-bottom: 4px;
+      }
+      .quota-tip-bar-fill {
+        height: 100%; border-radius: 999px;
+      }
+      .quota-tip-bar-fill.high { background: var(--tp-quota-high); }
+      .quota-tip-bar-fill.mid { background: var(--tp-quota-mid); }
+      .quota-tip-bar-fill.low { background: var(--tp-quota-low); }
+      .quota-tip-reset {
+        font-size: 9.5px; color: var(--tp-muted); font-variant-numeric: tabular-nums;
+      }
+      .quota-tip-foot {
+        font-size: 9px; color: var(--tp-muted); text-align: center; opacity: 0.88;
       }
       .model-chip {
         display: inline-flex; align-items: center; gap: 5px;
@@ -641,7 +878,10 @@
       return n;
     };
 
+    const barRow = el('div', 'bar-row');
     const wrap = el('div', 'wrap');
+    const barQuotaRings = el('div', 'bar-quota-rings');
+    barQuotaRings.hidden = true;
     const btn = el('button', 'btn');
     btn.type = 'button';
     const dot = el('span', 'dot');
@@ -660,10 +900,12 @@
     headLeft.append(titleEl, modelBadge);
 
     const headRight = el('div', 'head-right');
+    const headQuotaDock = el('div', 'head-quota-dock');
+    headQuotaDock.hidden = true;
     const statePill = el('span', 'state-pill', '悬浮预览');
     const refreshBtn = el('button', 'refresh', '刷新');
     refreshBtn.type = 'button';
-    headRight.append(statePill, refreshBtn);
+    headRight.append(headQuotaDock, statePill, refreshBtn);
     head.append(headLeft, headRight);
 
     const bodyEl = el('div', 'body', '加载中...');
@@ -816,8 +1058,166 @@
       lblTxt.textContent = `会话 ${fmtShort(d.totalTokens || 0)}${totalCostPart} · 上轮 ${ltShort}${ltCostPart}`;
     }
 
+    function buildDualArcSvg(f5h, fWk, { size = 40, r = 16.5, svgClass = 'quota-orb-svg' } = {}) {
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      const cx = size / 2;
+      const cy = size / 2;
+      const degToRad = (deg) => (deg * Math.PI) / 180;
+      const pt = (deg) => [
+        (cx + r * Math.cos(degToRad(deg))).toFixed(2),
+        (cy + r * Math.sin(degToRad(deg))).toFixed(2),
+      ];
+      const [tStartX, tStartY] = pt(194);
+      const [tEndX, tEndY] = pt(346);
+      const [bStartX, bStartY] = pt(166);
+      const [bEndX, bEndY] = pt(14);
+      const arcLen = r * degToRad(152);
+      const topPath = `M ${tStartX} ${tStartY} A ${r} ${r} 0 0 1 ${tEndX} ${tEndY}`;
+      const botPath = `M ${bStartX} ${bStartY} A ${r} ${r} 0 0 0 ${bEndX} ${bEndY}`;
+
+      const svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('class', svgClass);
+      svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
+
+      const addArc = (dPath, frac) => {
+        const track = document.createElementNS(SVG_NS, 'path');
+        track.setAttribute('class', 'quota-arc-track');
+        track.setAttribute('d', dPath);
+        svg.appendChild(track);
+
+        if (frac !== null && Number.isFinite(frac) && frac > 0.001) {
+          const fill = document.createElementNS(SVG_NS, 'path');
+          fill.setAttribute('class', `quota-arc-fill ${quotaColorClass(frac)}`);
+          fill.setAttribute('d', dPath);
+          fill.setAttribute('stroke-dasharray', arcLen.toFixed(2));
+          fill.setAttribute('stroke-dashoffset', (arcLen * (1 - Math.max(0, Math.min(1, frac)))).toFixed(2));
+          svg.appendChild(fill);
+        }
+      };
+
+      addArc(topPath, f5h);
+      addArc(botPath, fWk);
+      return svg;
+    }
+
+    function buildQuotaTip(group, shortLabel, effectiveFrac, emojiSrc) {
+      const tip = el('div', 'quota-tip');
+      const tipHead = el('div', 'quota-tip-head');
+      const titleWrap = el('span', 'quota-tip-title-wrap');
+      if (emojiSrc) {
+        const tipImg = document.createElement('img');
+        tipImg.className = 'quota-tip-emoji';
+        tipImg.src = emojiSrc;
+        tipImg.alt = '';
+        titleWrap.appendChild(tipImg);
+      }
+      titleWrap.appendChild(el('span', 'quota-tip-title', group?.title || `${shortLabel} 模型限额`));
+      const badgeCls = quotaColorClass(effectiveFrac);
+      const badgeText =
+        effectiveFrac !== null ? `${quotaLevelLabel(effectiveFrac)} · ${(effectiveFrac * 100).toFixed(0)}%` : '暂无数据';
+      tipHead.append(titleWrap, el('span', `quota-tip-badge ${badgeCls}`, badgeText));
+      tip.appendChild(tipHead);
+
+      const buildTipItem = (label, bucket, emptyResetText) => {
+        const item = el('div', 'quota-tip-item');
+        const frac = bucket?.remainingFraction ?? null;
+        const cls = quotaColorClass(frac);
+        const pctText = frac !== null ? `${(frac * 100).toFixed(1)}%` : '—';
+        const row = el('div', 'quota-tip-row');
+        row.append(el('span', 'quota-tip-k', label), el('span', `quota-tip-v ${cls}`, pctText));
+        const bar = el('div', 'quota-tip-bar');
+        if (frac !== null && frac > 0) {
+          const barFill = el('div', `quota-tip-bar-fill ${cls}`);
+          barFill.style.width = `${Math.max(2, Math.min(100, frac * 100)).toFixed(1)}%`;
+          bar.appendChild(barFill);
+        }
+        const resetText =
+          frac === null
+            ? emptyResetText
+            : fmtQuotaReset(bucket?.resetTime, frac >= 0.999 ? '满额可用，尚未消耗' : '');
+        item.append(row, bar, el('div', 'quota-tip-reset', resetText));
+        return item;
+      };
+
+      tip.append(
+        buildTipItem('5小时限额', group?.fiveHour, '当前暂未返回 5小时限额'),
+        buildTipItem('周限额', group?.weekly, '当前暂未返回周限额')
+      );
+      return tip;
+    }
+
+    function buildQuotaOrb(group, shortLabel) {
+      const f5h = group?.fiveHour?.remainingFraction ?? null;
+      const fWk = group?.weekly?.remainingFraction ?? null;
+      const validFracs = [f5h, fWk].filter((v) => v !== null && Number.isFinite(v));
+      const effectiveFrac = validFracs.length > 0 ? Math.min(...validFracs) : null;
+
+      const orb = el('div', 'quota-orb');
+      const ringWrap = el('div', 'quota-orb-ring');
+      ringWrap.appendChild(buildDualArcSvg(f5h, fWk, { size: 32, r: 13.0, svgClass: 'quota-orb-svg' }));
+
+      const emojiSrc = pickQuotaEmoji(effectiveFrac);
+      if (emojiSrc) {
+        const img = document.createElement('img');
+        img.className = 'quota-orb-emoji';
+        img.src = emojiSrc;
+        img.alt = shortLabel;
+        ringWrap.appendChild(img);
+      }
+
+      const tip = buildQuotaTip(group, shortLabel, effectiveFrac, emojiSrc);
+      orb.append(ringWrap, tip);
+      return orb;
+    }
+
+    function buildBarQuotaOrb(group, shortLabel) {
+      const f5h = group?.fiveHour?.remainingFraction ?? null;
+      const fWk = group?.weekly?.remainingFraction ?? null;
+      const validFracs = [f5h, fWk].filter((v) => v !== null && Number.isFinite(v));
+      const effectiveFrac = validFracs.length > 0 ? Math.min(...validFracs) : null;
+      const emojiSrc = pickQuotaEmoji(effectiveFrac);
+
+      const orb = el('div', 'bar-quota-orb');
+      orb.appendChild(buildDualArcSvg(f5h, fWk, { size: 28, r: 11.4, svgClass: 'bar-quota-svg' }));
+      if (emojiSrc) {
+        const img = document.createElement('img');
+        img.className = 'bar-quota-emoji';
+        img.src = emojiSrc;
+        img.alt = shortLabel;
+        orb.appendChild(img);
+      }
+      orb.appendChild(buildQuotaTip(group, shortLabel, effectiveFrac, emojiSrc));
+      return orb;
+    }
+
+    function updateQuotaWidgets(quotaSummary) {
+      if (!quotaSummary || (!quotaSummary.gemini && !quotaSummary.claude)) {
+        barQuotaRings.hidden = true;
+        barQuotaRings.textContent = '';
+        headQuotaDock.hidden = true;
+        headQuotaDock.textContent = '';
+        return;
+      }
+      barQuotaRings.textContent = '';
+      barQuotaRings.append(
+        buildBarQuotaOrb(quotaSummary.gemini, 'Gemini'),
+        buildBarQuotaOrb(quotaSummary.claude, 'Claude')
+      );
+      barQuotaRings.hidden = false;
+
+      headQuotaDock.textContent = '';
+      headQuotaDock.append(
+        buildQuotaOrb(quotaSummary.gemini, 'Gemini'),
+        buildQuotaOrb(quotaSummary.claude, 'Claude')
+      );
+      headQuotaDock.hidden = false;
+    }
+
     function renderStats(d) {
       lastData = d;
+      if (d?.quotaSummary) cachedQuotaSummary = d.quotaSummary;
+      const quotaSummary = d?.quotaSummary || cachedQuotaSummary;
+      updateQuotaWidgets(quotaSummary);
       bodyEl.textContent = '';
       const fx = getFxRate(d);
       const unitLabel = currency === 'CNY' ? '¥' : '$';
@@ -1071,6 +1471,7 @@
           latestModel: '',
           latestPricing: null,
           latestTtft: '',
+          quotaSummary: cachedQuotaSummary,
           contextBreakdown: { source: 'estimated', totalContextTokens: 0, maxContextTokens: 512000, items: [] },
         };
         updatePillSummary(emptyData);
@@ -1080,6 +1481,18 @@
           el('span', 'foot-id', '新会话 · 暂无对话记录'),
           el('span', '', '发送首条消息后自动开始统计')
         );
+        if (!cachedQuotaSummary || force) {
+          queryQuotaOnly(force)
+            .then((res) => {
+              if (res?.quotaSummary) {
+                cachedQuotaSummary = res.quotaSummary;
+                if (!findCascadeId(host)) {
+                  renderStats({ ...emptyData, quotaSummary: cachedQuotaSummary });
+                }
+              }
+            })
+            .catch(() => {});
+        }
         return;
       }
       const now = Date.now();
@@ -1095,7 +1508,7 @@
         const prevCid = lastFetchCid;
         const prevTurnLen = Array.isArray(lastData?.turns) ? lastData.turns.length : 0;
         const wasOnLatest = activeTurnIndex < 0 || (prevTurnLen > 0 && activeTurnIndex === prevTurnLen - 1);
-        const d = await queryTokens(cid);
+        const d = await queryTokens(cid, force);
         lastFetchAt = Date.now();
         lastFetchCid = cid;
         const newTurnLen = Array.isArray(d.turns) ? d.turns.length : 0;
@@ -1194,7 +1607,8 @@
     card.addEventListener('click', (e) => e.stopPropagation());
 
     wrap.append(btn, card);
-    shadow.append(style, wrap);
+    barRow.append(wrap, barQuotaRings);
+    shadow.append(style, barRow);
     return {
       host,
       closeNow,

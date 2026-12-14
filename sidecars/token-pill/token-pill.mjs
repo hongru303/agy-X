@@ -153,7 +153,9 @@ if (typeof globalThis.WebSocket !== 'function') {
 
 const BINDING_NAME = '__myTokenPillQuery';
 const POLL_TARGETS_MS = 4000;
-const INJECT_SCRIPT = fs.readFileSync(path.join(__dirname, 'injected-ui.js'), 'utf8');
+const EMOJI_SCRIPT_PATH = path.join(__dirname, 'quota-emojis.js');
+const EMOJI_SCRIPT = fs.existsSync(EMOJI_SCRIPT_PATH) ? fs.readFileSync(EMOJI_SCRIPT_PATH, 'utf8') : '';
+const INJECT_SCRIPT = `${EMOJI_SCRIPT}\n${fs.readFileSync(path.join(__dirname, 'injected-ui.js'), 'utf8')}`;
 
 function resolveDevToolsPortFile() {
   if (process.platform === 'darwin') {
@@ -510,7 +512,138 @@ async function fetchConversationTitle(lsAddress, csrfToken, cascadeId) {
   }
 }
 
-async function fetchConversationTokens(cascadeId) {
+const QUOTA_CACHE_TTL_MS = 15000;
+let quotaCache = { data: null, fetchedAt: 0 };
+
+function parseQuotaBucket(bucket) {
+  if (!bucket || typeof bucket !== 'object') return null;
+  const frac = Number(bucket.remainingFraction);
+  return {
+    bucketId: String(bucket.bucketId || ''),
+    displayName: String(bucket.displayName || ''),
+    description: String(bucket.description || ''),
+    window: String(bucket.window || ''),
+    remainingFraction: Number.isFinite(frac) ? Math.max(0, Math.min(1, frac)) : null,
+    resetTime: typeof bucket.resetTime === 'string' ? bucket.resetTime : '',
+  };
+}
+
+function normalizeQuotaGroup(group, key, defaultTitle) {
+  if (!group || typeof group !== 'object') return null;
+  const buckets = Array.isArray(group.buckets) ? group.buckets : [];
+  const b5h = buckets.find((b) => String(b?.window || '').toLowerCase() === '5h' || /5h/i.test(String(b?.bucketId || '')));
+  const bWeekly = buckets.find(
+    (b) => String(b?.window || '').toLowerCase() === 'weekly' || /weekly/i.test(String(b?.bucketId || ''))
+  );
+  return {
+    key,
+    title: defaultTitle,
+    displayName: String(group.displayName || defaultTitle),
+    description: String(group.description || ''),
+    fiveHour: parseQuotaBucket(b5h),
+    weekly: parseQuotaBucket(bWeekly),
+  };
+}
+
+async function fetchQuotaSummary(lsAddress, csrfToken, force = false) {
+  const now = Date.now();
+  if (!force && quotaCache.data && now - quotaCache.fetchedAt < QUOTA_CACHE_TTL_MS) {
+    return quotaCache.data;
+  }
+  try {
+    const res = await fetch(
+      `http://${lsAddress}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-codeium-csrf-token': csrfToken,
+        },
+        body: JSON.stringify({}),
+        signal: AbortSignal.timeout(3000),
+      }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const groups = Array.isArray(data?.response?.groups) ? data.response.groups : [];
+      const geminiRaw = groups.find(
+        (g) =>
+          /gemini/i.test(String(g?.displayName || '')) ||
+          (Array.isArray(g?.buckets) && g.buckets.some((b) => /gemini/i.test(String(b?.bucketId || ''))))
+      );
+      const claudeRaw = groups.find(
+        (g) =>
+          /claude|3p|gpt|anthropic/i.test(String(g?.displayName || '')) ||
+          (Array.isArray(g?.buckets) && g.buckets.some((b) => /3p|claude/i.test(String(b?.bucketId || ''))))
+      );
+      const summary = {
+        fetchedAt: now,
+        source: 'RetrieveUserQuotaSummary',
+        note: String(data?.response?.description || ''),
+        gemini: normalizeQuotaGroup(geminiRaw, 'gemini', 'Gemini 模型限额'),
+        claude: normalizeQuotaGroup(claudeRaw, 'claude', 'Claude 模型限额'),
+      };
+      if (summary.gemini || summary.claude) {
+        quotaCache = { data: summary, fetchedAt: now };
+        return summary;
+      }
+    }
+  } catch {}
+
+  // Fallback to GetUserStatus (5h window only)
+  try {
+    const res = await fetch(
+      `http://${lsAddress}/exa.language_server_pb.LanguageServerService/GetUserStatus`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-codeium-csrf-token': csrfToken,
+        },
+        body: JSON.stringify({}),
+        signal: AbortSignal.timeout(3000),
+      }
+    );
+    if (!res.ok) return quotaCache.data;
+    const data = await res.json();
+    const configs = data?.userStatus?.cascadeModelConfigData?.clientModelConfigs || [];
+    const pickFallback = (regex, key, title) => {
+      const m = configs.find((c) => regex.test(String(c?.label || c?.modelId || '')) && c?.quotaInfo);
+      if (!m?.quotaInfo) return null;
+      const frac = Number(m.quotaInfo.remainingFraction);
+      return {
+        key,
+        title,
+        displayName: title,
+        description: '',
+        fiveHour: {
+          bucketId: `${key}-5h`,
+          displayName: 'Five Hour Limit Remaining',
+          description: '',
+          window: '5h',
+          remainingFraction: Number.isFinite(frac) ? Math.max(0, Math.min(1, frac)) : null,
+          resetTime: String(m.quotaInfo.resetTime || ''),
+        },
+        weekly: null,
+      };
+    };
+    const summary = {
+      fetchedAt: now,
+      source: 'GetUserStatus',
+      note: '',
+      gemini: pickFallback(/gemini/i, 'gemini', 'Gemini 模型限额'),
+      claude: pickFallback(/claude/i, 'claude', 'Claude 模型限额'),
+    };
+    if (summary.gemini || summary.claude) {
+      quotaCache = { data: summary, fetchedAt: now };
+      return summary;
+    }
+  } catch {}
+
+  return quotaCache.data;
+}
+
+async function fetchConversationTokens(cascadeId, { forceQuota = false } = {}) {
   const lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS;
   const csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN;
   if (!lsAddress || !csrfToken) {
@@ -519,6 +652,7 @@ async function fetchConversationTokens(cascadeId) {
 
   const titlePromise = fetchConversationTitle(lsAddress, csrfToken, cascadeId);
   const fxPromise = fetchUsdToCnyRate();
+  const quotaPromise = fetchQuotaSummary(lsAddress, csrfToken, forceQuota);
 
   let offset = 0;
   let totalSteps = 0;
@@ -652,12 +786,17 @@ async function fetchConversationTokens(cascadeId) {
   const remainingTokens = Math.max(0, maxContextTokens - effectiveContextTokens);
   const remainingRatio = Math.max(0, 1 - usedRatio);
 
-  const [conversationTitle, exchangeRate] = await Promise.all([titlePromise, fxPromise]);
+  const [conversationTitle, exchangeRate, quotaSummary] = await Promise.all([
+    titlePromise,
+    fxPromise,
+    quotaPromise,
+  ]);
 
   const result = {
     cascadeId,
     conversationTitle,
     exchangeRate,
+    quotaSummary,
     totalSteps,
     ...totalBucket,
     turns,
@@ -747,11 +886,18 @@ class CdpClient {
     } catch {
       return;
     }
-    const { id, cascadeId } = req || {};
+    const { id, cascadeId, action, force } = req || {};
     let response;
     try {
-      const data = await fetchConversationTokens(cascadeId);
-      response = { ok: true, data };
+      if (action === 'quota' || !cascadeId) {
+        const lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS;
+        const csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN;
+        const quotaSummary = lsAddress && csrfToken ? await fetchQuotaSummary(lsAddress, csrfToken, !!force) : null;
+        response = { ok: true, data: { quotaSummary } };
+      } else {
+        const data = await fetchConversationTokens(cascadeId, { forceQuota: !!force });
+        response = { ok: true, data };
+      }
     } catch (err) {
       response = { ok: false, error: err?.message || String(err) };
     }
