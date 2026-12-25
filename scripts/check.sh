@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 src=plugins/codex-token-pill/skills/token-pill/src
-/usr/bin/swiftc -swift-version 5 -module-cache-path "${SWIFT_MODULE_CACHE_PATH:-$tmp/cache}" "$src"/{Usage,Store}.swift tests/Checks.swift -o "$tmp/Checks"
+/usr/bin/swiftc -swift-version 5 -module-cache-path "${SWIFT_MODULE_CACHE_PATH:-$tmp/cache}" "$src"/{Usage,Pricing,Store}.swift tests/Checks.swift -o "$tmp/Checks"
 "$tmp/Checks"
 for file in scripts/*.sh plugins/codex-token-pill/skills/token-pill/scripts/*.sh; do /bin/bash -n "$file"; done
 /usr/bin/ruby -ryaml -rjson -e '

@@ -4,6 +4,7 @@ typealias Object = [String: Any]
 
 struct Usage: Codable, Equatable {
     var input = 0, cached = 0, output = 0, reasoning = 0, total = 0
+    var hasCacheCount = true
     var fresh: Int { max(0, input - cached) }
     var other: Int { max(0, output - reasoning) }
     var hit: Double? { input > 0 ? Double(cached) / Double(input) : nil }
@@ -15,7 +16,9 @@ struct Usage: Codable, Equatable {
               (0...Int.max/4).contains(i), (0...Int.max/4).contains(o) else { return nil }
         input = i
         output = o
-        cached = min(i, max(0, d["cached_input_tokens"] as? Int ?? 0))
+        let cacheCount = d["cached_input_tokens"] as? Int
+        hasCacheCount = cacheCount.map { (0...i).contains($0) } ?? false
+        cached = min(i, max(0, cacheCount ?? 0))
         reasoning = min(o, max(0, d["reasoning_output_tokens"] as? Int ?? 0))
         total = d["total_tokens"] as? Int ?? (i + o)
         guard total >= 0 && total <= Int.max/2 else { return nil }
@@ -24,6 +27,7 @@ struct Usage: Codable, Equatable {
         var r = Usage()
         r.input = a.input + b.input
         r.cached = a.cached + b.cached
+        r.hasCacheCount = a.hasCacheCount && b.hasCacheCount
         r.output = a.output + b.output
         r.reasoning = a.reasoning + b.reasoning
         r.total = a.total + b.total
@@ -36,10 +40,13 @@ struct Turn: Codable {
     var model = ""
     var calls = 0
     var usage = Usage()
+    var cost = Cost()
     var ttft: Int?
     var state = "进行中"
 }
 struct ModelUsage: Codable {
+    let rate: CodexRate?
+    var cost = Cost()
     var calls = 0
     var tokens = 0
 }
@@ -58,6 +65,8 @@ struct Quota: Codable {
 }
 
 struct Report: Codable {
+    var rateDate = CodexRate.checked
+    var cost = Cost()
     var total = Usage()
     var turns = [Turn]()
     var models = [String:ModelUsage]()
@@ -91,6 +100,7 @@ struct Ledger {
     private var seen = Set<String>()
     private var indices = [String:Int]()
     private var current = ""
+    private var contextModels = [String:String]()
     private var direct = false
     private var lastCounter: Int?
     private var sum = 0
@@ -108,11 +118,22 @@ struct Ledger {
                                   turnTotal: Usage?, model: String, time: String) {
         let i = turn(id)
         let label = model.isEmpty ? "未标明模型" : model
-        report.turns[i].model = label
+        let rate = CodexRate.lookup(model)
+        let amount = usage.hasCacheCount ? rate?.estimate(usage) : nil
+        report.cost.include(amount, tokens: usage.total)
+        report.turns[i].cost.include(amount, tokens: usage.total)
+        var group = report.models[label] ?? ModelUsage(rate: rate)
+        group.cost.include(amount, tokens: usage.total)
+        group.tokens += usage.total
+        group.calls += 1
+        report.models[label] = group
+        if report.turns[i].calls == 0 {
+            report.turns[i].model = label
+        } else if report.turns[i].model != label {
+            report.turns[i].model = "多模型"
+        }
         report.turns[i].calls += 1
         report.turns[i].usage = turnTotal ?? (report.turns[i].usage + usage)
-        report.models[label, default: ModelUsage()].tokens += usage.total
-        report.models[label, default: ModelUsage()].calls += 1
         report.calls += 1
         report.total = cumulative ?? (report.total + usage)
         sum += usage.total
@@ -142,7 +163,10 @@ struct Ledger {
         let id = (p["turn_id"] as? String) ?? current
         if kind == "turn_context" {
             if !id.isEmpty { current = id }
-            if let m = p["model"] as? String { report.model = m }
+            if let m = p["model"] as? String {
+                contextModels[current] = m
+                report.model = m
+            }
             return
         }
         if kind == "token_usage_record" {
@@ -154,8 +178,9 @@ struct Ledger {
                 ?? "\(id)/\(total?.total ?? -1)/\(turnTotal?.total ?? -1)/\(time)"
             guard seen.insert(key).inserted else { return }
             direct = true
-            if let m = p["model"] as? String { report.model = m }
-            account(u, id: id, cumulative: total, turnTotal: turnTotal, model: report.model, time: time)
+            let model = p["model"] as? String ?? contextModels[id] ?? ""
+            if !model.isEmpty { report.model = model }
+            account(u, id: id, cumulative: total, turnTotal: turnTotal, model: model, time: time)
             return
         }
         guard kind == "event_msg" else { return }
@@ -190,7 +215,7 @@ struct Ledger {
                 report.partial = true
                 return
             }
-            account(last, id: current, cumulative: total, turnTotal: nil, model: report.model, time: time)
+            account(last, id: current, cumulative: total, turnTotal: nil, model: contextModels[current] ?? "", time: time)
         default: break
         }
     }

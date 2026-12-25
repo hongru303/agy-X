@@ -62,3 +62,12 @@ button:hover:not(:disabled){filter:brightness(.93)}
 .empty{padding:24px 0;text-align:center;color:var(--dim)}
 .model{font-size:11px;margin-top:5px;display:block;color:var(--dim)}
 @media(max-width:405px){.compare{grid-template-columns:1fr}.box{padding:10px}.total{font-size:19px}}
+[data-fit="2"] .price,[data-fit="3"] .price{display:none}
+.row.estimate{color:var(--pillfg);font-weight:500;margin-bottom:3px;flex-wrap:wrap}
+.row.estimate b{font-size:13px;font-weight:650}
+.guide{color:var(--dim);font-size:11px;margin:-4px 0 10px}
+.guide .cmd{color:var(--blue);white-space:nowrap}
+.rates{font-size:10.5px;padding:8px;background:var(--soft);border-radius:8px;margin-bottom:12px;overflow:auto;max-height:185px}
+.rates table{width:100%;border-collapse:collapse;text-align:right;margin:4px 0;font-size:11px}
+.rates th,.rates td{padding:3px;white-space:nowrap;border-top:1px solid var(--line)}
+.rates th:first-child,.rates td:first-child{text-align:left;white-space:normal;overflow-wrap:anywhere}

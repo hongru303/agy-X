@@ -19,7 +19,12 @@ const uuid='12345678-1234-1234-1234-123456789abc';
 const usage={input:180364,cached:139094,output:2436,reasoning:1110,total:182800};
 const turns=Array.from({length:6},(_,i)=>({usage:{...usage,total:182800+i,input:180364+i},state:'已完成',ttft:3140,calls:6,model:'Codex'}));
 const demo={calls:31,turns,model:'Codex',total:{input:1502435,cached:1389042,output:16471,reasoning:5400,total:1518906},limit:258400,last:{input:66600,cached:53000,output:1712,total:68312}};
-const codex=fromCodex({report:{...demo,quotas:[{minutes:10080,usedPercent:32}]},id:uuid,name:'示例会话',recent:[{id:uuid,name:'示例会话'}]});
+const model='gpt-6.3-astra';
+const costFor=u=>({usd:((u.input-u.cached)*8+u.cached*.4+u.output*40)/1e6,pricedTokens:u.total,unpricedCalls:0});
+const cost=costFor(demo.total);
+const codex=fromCodex({report:{...demo,model,cost,rateDate:'2026-12-25',
+  models:{[model]:{rate:{input:8,cached:.4,output:40},cost,calls:demo.calls,tokens:demo.total.total}},
+  turns:turns.map(t=>({...t,model,cost:costFor(t.usage)})),quotas:[{minutes:10080,usedPercent:32}]},id:uuid,name:'示例会话',recent:[{id:uuid,name:'示例会话'}]});
 const agy=fromAgy({...demo,used:68312,turns:turns.map(x=>({...x,model:'Gemini'})),contextBreakdown:{source:'exact',items:[{label:'对话与工具历史',tokens:42400},{label:'系统指令',tokens:7500},{label:'技能',tokens:7412},{label:'工具',tokens:11000}]},model:'Gemini',id:uuid,name:'示例会话',quotaSummary:{
   gemini:{fiveHour:{remainingFraction:.88},weekly:{remainingFraction:.76}},
   claude:{fiveHour:{remainingFraction:.60},weekly:{remainingFraction:.24}}}});
@@ -58,6 +63,17 @@ async function run(){
     await evaluate('sel(".tokens").click();sel(".stat:last-child .arrow").click();true');
     assert.equal(await evaluate('sel(".stat:last-child strong").textContent'),'第 5 轮');
     assert(await evaluate('sel(".box").getBoundingClientRect().width<=460'));
+    if(host==='codex') {
+      assert(check.text.includes('≈$2.12'));
+      assert.equal(await evaluate('sel(".estimate b").textContent'),'$2.12');
+      assert.equal(await evaluate('sel(".stat:last-child .estimate b").textContent'),'$0.48');
+      await evaluate('sel(".guide .cmd").click();true');
+      assert.deepEqual(await evaluate('[...sel(".rates").querySelectorAll("td")].map(e=>e.textContent)'),
+        [model,'8','0.4','40','$2.12']);
+      await evaluate('sel(".guide .cmd").click();true');
+    } else {
+      assert(!check.text.includes('$') && await evaluate('!sel(".estimate") && !sel(".guide")'));
+    }
     const popDelta = await evaluate('Math.abs(cx(sel(".box"))-cx(sel(".line")))');
     console.log('panel center offset',popDelta);
     assert(popDelta<0.1);
@@ -65,6 +81,17 @@ async function run(){
       await delay(250);
       const {data}=await send('Page.captureScreenshot',{format:'png',clip:{x:0,y:0,width:754,height:548,scale:0.8}});
       fs.writeFileSync(path.join(process.argv[2],host+'.png'),Buffer.from(data,'base64'));
+    }
+    if (host==='codex') {
+      const saved=codex.turns[4].cost;
+      codex.cost={usd:0.000001,pricedTokens:1,unpricedCalls:1};
+      codex.turns[4].cost={pricedTokens:0,unpricedCalls:1};
+      await view.tick();
+      assert(await evaluate('sel(".tokens").textContent.includes("部分 <$0.0001")'));
+      assert.equal(await evaluate('sel(".stat:last-child .estimate b").textContent'),'未计价');
+      codex.cost=cost;
+      codex.turns[4].cost=saved;
+      await view.tick();
     }
     await evaluate('sel(".tokens").click();sel(".orb").dispatchEvent(new MouseEvent("mouseenter"));true');
     assert(await evaluate('sel(".box").textContent.includes("剩余额度")'));

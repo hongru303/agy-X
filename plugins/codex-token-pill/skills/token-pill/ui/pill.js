@@ -7,6 +7,9 @@
   const fmt = n => n == null ? '—' : Number(n).toLocaleString('en-US');
   const small = n => n == null ? '—' : n >= 1e6 ? +(n/1e6).toFixed(2)+'M' : n >= 1000 ? +(n/1000).toFixed(1)+'k' : ''+n;
   const pct = n => Number.isFinite(n) ? (n*100).toFixed(1)+'%' : '—';
+  const money = n => n == null ? '未计价' : n > 0 && n < .0001 ? '<$0.0001' :
+    '$'+n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:n<.01?4:2});
+  const partial = (cost,total) => cost.unpricedCalls>0 || cost.pricedTokens!==total;
   const level = n => n >= .7 ? 'var(--ok)' : n >= .3 ? 'var(--mid)' : 'var(--low)';
   const period = n => n === 10080 ? '每周' : n % 60 ? n+' 分钟' : n/60+' 小时';
   const isVisible = n => n && n.isConnected && n.getClientRects().length &&
@@ -90,6 +93,7 @@
   box.hidden = true;
   shadow.append(style,line,box);
   const abort = new AbortController(), signal = abort.signal;
+  let ratesOpen = false;
   let data, locationKey, manual = '', force = false, turn = null, pinned = false, mode = '';
   let lastTick = Date.now(), lastSignature = '', hideTimer, refreshTimer, lastRoot;
   function textCenter(n) {
@@ -198,7 +202,7 @@
   }
   function close() {
     clearTimeout(hideTimer);
-    pinned=false; mode='';
+    pinned=false; mode='';ratesOpen=false;
     if (box.hidePopover && box.matches(':popover-open')) box.hidePopover();
     box.hidden=true;
     toggle.setAttribute('aria-expanded','false');
@@ -241,16 +245,46 @@
     const report=data||{}, last=report.turns?.at(-1);
     toggle.replaceChildren(label('','dot'),label(report.total?'会话 '+small(report.total.total):'Token','amount'));
     if(last) toggle.append(label('· '+(last.state==='进行中'?'本轮 ':'上轮 ')+small(last.usage.total),'extra'));
+    if (codex && report.total && report.cost?.usd!=null) {
+      const prefix=partial(report.cost,report.total.total)?'部分 ':'≈';
+      toggle.append(label('· '+prefix+money(report.cost.usd),'price'));
+    }
     const signature=JSON.stringify(report.groups||[]);
     if(signature!==lastSignature){orbs.replaceChildren(...(report.groups||[]).map(orb));lastSignature=signature}
     if (lastRoot && mount.isConnected) measure(lastRoot,mount.parentElement);
     if(mode) {render();position()}
   }
-  function card(title,u,description,action) {
+  function priceGuide(d) {
+    const showRates=button(ratesOpen?'收起单价':'查看单价','查看或收起模型单价',()=>{
+      ratesOpen=!ratesOpen;render();position();
+    },'cmd');
+    showRates.setAttribute('aria-expanded',String(ratesOpen));
+    box.append(row('split guide',label('Codex 标准价估算 · 实际扣费以账单为准'),showRates));
+    if (!ratesOpen) return;
+    const panel=el('div','rates');
+    panel.append(label('美元 / 百万 Token · '+d.rateDate,'muted'));
+    const table=el('table');
+    const head=table.insertRow();
+    for (const title of ['会话模型','新增输入','缓存读取','输出','预估费用']) head.append(el('th','',title));
+    for (const [name,m] of Object.entries(d.models||{})) {
+      const r=table.insertRow(), rate=m.rate;
+      const subtotal=(m.cost?.usd!=null && partial(m.cost,m.tokens)?'部分 ':'')+money(m.cost?.usd);
+      for (const value of [name,rate?.input,rate?.cached,rate?.output,subtotal])
+        r.append(el('td','',value??'—'));
+    }
+    panel.append(table);
+    panel.append(label('按每次请求的模型计价。仅统计有单价的可见请求，未计入加速和工具费。','muted'));
+    box.append(panel);
+  }
+  function card(title,u,description,action,cost) {
     const n=el('div','stat'), total=el('div','total',fmt(u.total));
     total.append(label('tok','unit'));
     const note=el('div','desc',description);note.title=description;
     n.append(row('split',el('strong','',title),action),total,note);
+    if (codex && cost) {
+      const caption=cost.usd!=null && partial(cost,u.total)?'部分预估费用':'预估费用';
+      n.append(row('row estimate',label(caption),el('b','',money(cost.usd))));
+    }
     const metrics=[['新增输入',fmt(Math.max(0,u.input-u.cached))],['输出总计',fmt(u.output)],
       ['推理 / 其他输出',fmt(u.reasoning)+' / '+fmt(Math.max(0,u.output-u.reasoning))],
       ['缓存读取',fmt(u.cached)],['缓存命中率',u.input ? pct(u.cached/u.input):'—']];
@@ -285,13 +319,14 @@
     const item=turns[idx];
     if (!item || !d.total) box.append(el('div','empty',d.message||'等待本地用量记录…'));
     else {
-      function jump(i){turn=i>=turns.length-1?null:Math.max(0,i);render()}
+      function jump(i){turn=i>=turns.length-1?null:Math.max(0,i);render();position()}
       const prev=button('‹','上一轮',()=>jump(idx-1),'arrow'),next=button('›','下一轮',()=>jump(idx+1),'arrow');
       prev.disabled=!idx;next.disabled=idx===turns.length-1;
       const controls=row('actions',prev,button((idx+1)+'/'+turns.length,'回到最新一轮',()=>jump(turns.length-1),'on'),next);
       const detail=[item.calls+' 次请求',item.model!==d.model?item.model:'',item.state,item.ttft!=null?'首字 '+(item.ttft/1000).toFixed(2)+'s':''].filter(Boolean).join(' · ');
       box.append(row('compare',card('会话累计',d.total,d.partial?'含早期用量 · 仅列可见轮次':'含缓存读取 · '+turns.length+' 轮对话',
-        label((d.partial?'可见 ':'')+d.calls+' 次请求','muted')),card('第 '+(idx+1)+' 轮',item.usage,detail,controls)));
+        label((d.partial?'可见 ':'')+d.calls+' 次请求','muted'),d.cost),card('第 '+(idx+1)+' 轮',item.usage,detail,controls,item.cost)));
+      if(codex && d.cost) priceGuide(d);
       const ratio = d.limit>0 && d.used!=null ? d.used/d.limit : null;
       box.append(row('split',el('strong','','上下文占用 '+pct(ratio)),label(small(d.used)+' / '+small(d.limit),'muted'),
         label(ratio==null?'上限未知':'余 '+small(Math.max(0,d.limit-d.used)))));
@@ -340,7 +375,7 @@
     query(){lastTick=Date.now();return sync()},
     update(req,d){
       if (!mount.isConnected || req.manual!==manual || (!manual && active(lastRoot)!==req.id)) return false;
-      if(data?.id!==d.id)turn=null;
+      if(data?.id!==d.id){turn=null;ratesOpen=false}
       data=d;paint();return true;
     },
     destroy

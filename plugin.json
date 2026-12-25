@@ -2,7 +2,7 @@
   "$schema":"https://antigravity.google/schemas/v1/plugin.json",
   "name":"agy-x",
   "displayName":"Token 透视 · agy-X",
-  "version":"2.0.0",
+  "version":"2.1.0",
   "description":"在输入框底栏显示会话、轮次和额度，支持悬停预览与点击固定。与 Codex X 共用界面。",
   "license":"MIT"
 }

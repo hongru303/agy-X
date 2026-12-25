@@ -77,6 +77,54 @@ import Foundation
         l.consume(ordered("token_usage_record",["thread_id":"other","usage":a]))
         l.consume(ordered("event_msg",["type":"token_count","info":NSNull()]))
         check(!l.report.hasData && l.report.total.hit==nil,"ignore unrelated events")
+        // The rate card is in USD per million uncached input / cached input / output.
+        let rates: [(String, String, String, String)] = [
+            ("gpt-6.3-astra","8","0.40","40"), ("gpt-6.2-astra","8","0.40","40"),
+            ("gpt-6.2-sol","2","0.10","10"), ("gpt-6.1-sol","2","0.10","10"),
+            ("gpt-6.1-terra","1","0.05","5"), ("gpt-6-astra","10","1","50"),
+            ("gpt-6-sol","2","0.20","10"), ("gpt-6-luna","0.10","0.01","0.50"),
+            ("gpt-5.6-sol","5","0.50","30"), ("gpt-5.6-terra","2","0.20","12"),
+            ("gpt-5.6-luna","0.20","0.02","1.20")
+        ]
+        for (model,i,k,o) in rates {
+            let rate = CodexRate.lookup(model)!
+            let all = Usage(usage(2_000_000,1_000_000,1_000_000,250_000))!
+            check(rate.input == Decimal(string:i) && rate.cached == Decimal(string:k)
+                  && rate.output == Decimal(string:o)
+                  && rate.estimate(all) == rate.input + rate.cached + rate.output, model)
+        }
+        check(CodexRate.lookup("gpt-6.3-astra-test") == nil,"no guessed rate")
+        var priced = Ledger(threadID:"main")
+        let astra = record("a","x",a,a,a,model:"gpt-6.3-astra")
+        priced.consume(astra)
+        priced.consume(astra)
+        priced.consume(count(a,a))
+        check(priced.report.cost.usd == Decimal(string:"0.000584"),"dedup, cached input, reasoning")
+        priced.consume(record("b","x",b,ab,ab,model:"gpt-6.2-sol"))
+        check(priced.report.turns[0].model=="多模型" && priced.report.turns[0].cost.usd == Decimal(string:"0.000772"),
+              "mixed models in a single turn")
+        check(priced.report.models["gpt-6.2-sol"]?.cost.usd == Decimal(string:"0.000188"),"model cost")
+        priced.consume(record("c","y",c,abc,c,model:"unlisted"))
+        check(priced.report.cost.usd == Decimal(string:"0.000772") && priced.report.cost.pricedTokens == 220
+              && priced.report.cost.unpricedCalls == 1 && priced.report.turns[1].cost.usd == nil,"partial and unknown")
+        var inherited = Ledger(threadID:"main")
+        inherited.consume(record("b","x",b,ab,ab,model:"gpt-6.2-sol"))
+        check(inherited.report.cost.pricedTokens==130 && inherited.report.turns[0].cost.pricedTokens==130
+              && inherited.report.partial && inherited.report.cost.usd == Decimal(string:"0.000188"),"inherited tokens excluded")
+        var legacy = Ledger(threadID:"main")
+        legacy.consume(ordered("turn_context",["turn_id":"turn","model":"gpt-6-astra"]))
+        legacy.consume(count(a,a))
+        legacy.consume(count(a,a))
+        check(legacy.report.cost.usd == Decimal(string:"0.00076"),"legacy price once")
+        legacy.consume(ordered("event_msg",["type":"task_started","turn_id":"no-model"]))
+        legacy.consume(count(ab,b))
+        check(legacy.report.turns.last?.cost.usd == nil,"do not borrow previous turn's rate")
+        var incomplete = Ledger(threadID:"main")
+        var missing = a
+        missing["cached_input_tokens"] = nil
+        incomplete.consume(record("missing","x",missing,a,a,model:"gpt-6.3-astra"))
+        check(incomplete.report.cost.usd == nil && incomplete.report.cost.unpricedCalls == 1,
+              "missing cache counter cannot be billed as fresh input")
         print("PASS · \(n) checks")
     }
 }

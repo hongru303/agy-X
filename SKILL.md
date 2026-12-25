@@ -1,6 +1,6 @@
 ---
 name: agy-x
-description: "安装、启动或排查 agy-X 与 Codex X 的输入框底栏 Token 透视插件。支持会话和逐轮用量、缓存、上下文、剩余额度和双弧图标。"
+description: "安装、启动或排查 agy-X 与 Codex X 的输入框底栏 Token 透视插件。支持会话和逐轮用量、缓存、上下文、剩余额度和双弧图标。Codex 还支持标准价费用估算。"
 ---
 
 # agy-X 与 Codex X

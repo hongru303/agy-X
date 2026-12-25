@@ -18,7 +18,7 @@ export function fromCodex(snapshot, now = Date.now()) {
   ] : [];
   return {id:snapshot.id, name:snapshot.name, message:snapshot.message, source:snapshot.source,
     recent:snapshot.recent, total:d.total, turns:d.turns || [], calls:d.calls, model:d.model, partial:d.partial,
-    models:d.models, compactions:d.compactions, groups, used:latest?.total, limit:d.limit,
+    cost:d.cost, rateDate:d.rateDate, models:d.models, compactions:d.compactions, groups, used:latest?.total, limit:d.limit,
     parts, basis:'最近一次请求', updated:d.updated};
 }
 export function fromAgy(d, now = Date.now()) {

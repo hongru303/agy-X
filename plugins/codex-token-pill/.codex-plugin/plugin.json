@@ -1,7 +1,7 @@
 {
   "name": "codex-token-pill",
-  "version": "2.0.0",
-  "description": "在 Codex 输入框底栏显示会话与逐轮 Token、缓存命中、上下文占用和双弧额度。配合 macOS 入口 Codex X 使用。",
+  "version": "2.1.0",
+  "description": "在 Codex 输入框底栏显示会话与逐轮 Token、美元费用估算、缓存命中、上下文占用和双弧额度。配合 macOS 入口 Codex X 使用。",
   "keywords": [
     "tokens",
     "usage",
@@ -12,8 +12,8 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Codex X · Token 透视",
-    "shortDescription": "输入框底栏的 Token 透视与剩余额度",
-    "longDescription": "在 Codex 输入框底栏显示会话与逐轮 Token、缓存命中、上下文占用和双弧额度。配合 macOS 入口 Codex X 使用。",
+    "shortDescription": "输入框底栏的 Token、费用估算与剩余额度",
+    "longDescription": "在 Codex 输入框底栏显示会话与逐轮 Token、美元费用估算、缓存命中、上下文占用和双弧额度。配合 macOS 入口 Codex X 使用。",
     "category": "Productivity",
     "brandColor": "#008875",
     "capabilities": [
@@ -22,7 +22,7 @@
     ],
     "defaultPrompt": [
       "打开输入框底栏的 Token 胶囊",
-      "查看本轮 Token 用量和剩余额度",
+      "查看本轮 Token 用量、预估费用和剩余额度",
       "隐藏底栏 Token 胶囊"
     ]
   }
