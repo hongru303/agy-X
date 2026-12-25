@@ -9,3 +9,13 @@ node_modules/
 *.jpeg
 *.webp
 *.gif
+
+*.svg
+*.bmp
+*.heic
+*.avif
+*.tiff
+*.ico
+*.app/
+*.zip
+.build/

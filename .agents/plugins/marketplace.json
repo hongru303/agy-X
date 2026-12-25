@@ -1,0 +1,12 @@
+{
+  "name": "codex-x-local",
+  "interface": { "displayName": "Codex X · 本地插件" },
+  "plugins": [
+    {
+      "name": "codex-token-pill",
+      "source": { "source": "local", "path": "./plugins/codex-token-pill" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}
